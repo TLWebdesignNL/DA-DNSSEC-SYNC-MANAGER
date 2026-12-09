@@ -16,63 +16,37 @@ if ($qs !== '') {
 ?>
 <?php require_once(__DIR__ . '/../exec/base.php'); ?>
 
-<div class="px-3 py-3 w-100">
+<?php evoPageStart('admin', 'tld_exceptions.html', $flash, $flashOk); ?>
 
-    <ul class="nav nav-tabs mb-4">
-        <li class="nav-item">
-            <a class="nav-link" href="/CMD_PLUGINS_ADMIN/da_dnssec_sync_manager">Domain Exceptions</a>
-        </li>
-        <li class="nav-item">
-            <a class="nav-link active" href="/CMD_PLUGINS_ADMIN/da_dnssec_sync_manager/tld_exceptions.html">TLD Exceptions</a>
-        </li>
-        <li class="nav-item">
-            <a class="nav-link" href="/CMD_PLUGINS_ADMIN/da_dnssec_sync_manager/credentials.html">Credentials</a>
-        </li>
-        <li class="nav-item">
-            <a class="nav-link" href="/CMD_PLUGINS_ADMIN/da_dnssec_sync_manager/status.html">Status</a>
-        </li>
-        <li class="nav-item">
-            <a class="nav-link" href="/CMD_PLUGINS_ADMIN/da_dnssec_sync_manager/logs.html">Logs</a>
-        </li>
-    </ul>
-
-    <p class="text-muted">
+    <p class="<?= ui('muted') ?>">
         TLDs in this list are skipped entirely for the selected registrar — no API call is made
         when a domain in one of these TLDs is synced. Use this for registrars that do not
         support DNSSEC for a given TLD (e.g. <code>.care</code> or <code>.nu</code> at ODR).
     </p>
 
-    <?php if ($flash !== ''): ?>
-    <div class="alert <?= $flashOk ? 'alert-success' : 'alert-danger' ?>" role="alert">
-        <?= $flash ?>
-    </div>
-    <?php endif; ?>
-
-    <div class="card mb-4">
-        <div class="card-header">Add TLD exception</div>
-        <div class="card-body">
-            <form method="post" action="/CMD_PLUGINS_ADMIN/da_dnssec_sync_manager/tld_save.html" class="d-flex gap-2">
-                <select name="registrar" class="form-select" style="max-width:160px;" required>
+    <fieldset class="<?= ui('box') ?>">
+        <legend class="<?= ui('legend') ?>">Add TLD exception</legend>
+            <form method="post" action="/CMD_PLUGINS_ADMIN/da_dnssec_sync_manager/tld_save.html" class="flex flex-wrap items-center gap-2">
+                <select name="registrar" style="width:16rem;" required>
                     <?php foreach (supportedRegistrars() as $reg): ?>
                         <option value="<?= htmlspecialchars($reg) ?>"><?= htmlspecialchars(strtoupper($reg)) ?></option>
                     <?php endforeach; ?>
                 </select>
                 <input type="text"
                        name="tld"
-                       class="form-control"
+                       class="evo-grow"
                        placeholder="care"
                        required>
-                <button type="submit" class="btn btn-primary text-nowrap">Add TLD</button>
+                <button type="submit" class="<?= ui('button') ?>">Add TLD</button>
             </form>
-            <div class="form-text mt-2">Pick a registrar, then enter the TLD without a leading dot — e.g. <code>care</code>, <code>nu</code>, <code>co.uk</code></div>
-        </div>
-    </div>
+            <div class="<?= ui('hint') ?> mt-2">Pick a registrar, then enter the TLD without a leading dot — e.g. <code>care</code>, <code>nu</code>, <code>co.uk</code></div>
+    </fieldset>
 
-    <h5>TLD exceptions</h5>
+    <h3 class="<?= ui('heading') ?>">TLD exceptions</h3>
 
     <?php
     if (!file_exists($dataFile)) {
-        echo '<p class="text-muted">No TLD exception list found. Add a TLD to create it.</p>';
+        echo '<p class="' . ui('muted') . '">No TLD exception list found. Add a TLD to create it.</p>';
     } else {
         $lines = file($dataFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
 
@@ -88,16 +62,16 @@ if ($qs !== '') {
         }
 
         if (empty($entries) && empty($orphans)) {
-            echo '<p class="text-muted">No TLD exceptions configured.</p>';
+            echo '<p class="' . ui('muted') . '">No TLD exceptions configured.</p>';
         } else {
             ?>
-            <div class="table-responsive">
-            <table class="table table-striped table-hover table-sm sortable">
+            <div class="<?= ui('table-wrap') ?>">
+            <table class="<?= ui('table') ?>" data-evo-sort>
                 <thead>
                     <tr>
                         <th scope="col">Registrar</th>
                         <th scope="col">TLD</th>
-                        <th scope="col" class="no-sort"></th>
+                        <th scope="col" data-nosort></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -106,13 +80,13 @@ if ($qs !== '') {
                     $tldSafe = htmlspecialchars($entry['tld']);
                 ?>
                     <tr>
-                        <td><span class="badge bg-secondary"><?= strtoupper($regSafe) ?></span></td>
+                        <td><?= evoBadge('neutral', strtoupper($entry['registrar'])) ?></td>
                         <td><code>.<?= $tldSafe ?></code></td>
                         <td>
                             <form method="post" action="/CMD_PLUGINS_ADMIN/da_dnssec_sync_manager/tld_delete.html" style="margin:0;">
                                 <input type="hidden" name="registrar" value="<?= $regSafe ?>">
                                 <input type="hidden" name="tld" value="<?= $tldSafe ?>">
-                                <button type="submit" class="btn btn-danger btn-sm">Remove</button>
+                                <button type="submit" class="<?= ui('row-button-del') ?>">Remove</button>
                             </form>
                         </td>
                     </tr>
@@ -122,10 +96,10 @@ if ($qs !== '') {
             </div>
             <?php
             if (!empty($orphans)) {
-                echo '<div class="alert alert-warning mt-3"><strong>Legacy entries:</strong> the following lines pre-date the per-registrar format and are being ignored by the sync script. Re-add them above with the correct registrar, then edit the file to remove them: <code>' . htmlspecialchars(implode(', ', $orphans)) . '</code></div>';
+                echo evoNoticeHtml('warning', '<strong>Legacy entries:</strong> the following lines pre-date the per-registrar format and are being ignored by the sync script. Re-add them above with the correct registrar, then edit the file to remove them: <code>' . htmlspecialchars(implode(', ', $orphans)) . '</code>');
             }
         }
     }
     ?>
 
-</div>
+<?php evoPageEnd(); ?>

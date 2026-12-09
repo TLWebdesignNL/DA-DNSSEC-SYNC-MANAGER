@@ -63,6 +63,12 @@ yum install libxml2         # CentOS/RHEL
 
 ---
 
+## Look
+
+The pages use DirectAdmin's own Evolution style: `exec/base.php` loads the panel's stylesheets and its colours (light/dark mode, the reseller's skin colours) into the plugin frame, and the pages use the skin's own classes, listed in `EVO_UI` in `exec/functions.php`. Outside the Evolution skin the pages fall back to plain readable styling. A DirectAdmin update that renames classes only needs that list adjusted.
+
+---
+
 ## Admin panel
 
 ### Domain Exceptions

@@ -7,21 +7,9 @@ $dataFile   = $pluginPath . '/data/tld_exceptions.txt';
 ?>
 <?php require_once(__DIR__ . '/../exec/base.php'); ?>
 
-<div class="px-3 py-3 w-100">
+<?php evoPageStart('reseller', 'tld_exceptions.html'); ?>
 
-    <ul class="nav nav-tabs mb-4">
-        <li class="nav-item">
-            <a class="nav-link" href="/CMD_PLUGINS_RESELLER/da_dnssec_sync_manager">Domain Exceptions</a>
-        </li>
-        <li class="nav-item">
-            <a class="nav-link active" href="/CMD_PLUGINS_RESELLER/da_dnssec_sync_manager/tld_exceptions.html">TLD Exceptions</a>
-        </li>
-        <li class="nav-item">
-            <a class="nav-link" href="/CMD_PLUGINS_RESELLER/da_dnssec_sync_manager/credentials.html">Credentials</a>
-        </li>
-    </ul>
-
-    <p class="text-muted">
+    <p class="<?= ui('muted') ?>">
         TLDs in this list are skipped entirely for the listed registrar — no API call is made
         when a domain in one of these TLDs is synced. Managed by your administrator; this is a
         read-only view.
@@ -29,7 +17,7 @@ $dataFile   = $pluginPath . '/data/tld_exceptions.txt';
 
     <?php
     if (!file_exists($dataFile)) {
-        echo '<p class="text-muted">No TLD exceptions configured.</p>';
+        echo '<p class="' . ui('muted') . '">No TLD exceptions configured.</p>';
     } else {
         $lines = file($dataFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
         $entries = [];
@@ -39,11 +27,11 @@ $dataFile   = $pluginPath . '/data/tld_exceptions.txt';
         }
 
         if (empty($entries)) {
-            echo '<p class="text-muted">No TLD exceptions configured.</p>';
+            echo '<p class="' . ui('muted') . '">No TLD exceptions configured.</p>';
         } else {
             ?>
-            <div class="table-responsive">
-            <table class="table table-striped table-hover table-sm sortable">
+            <div class="<?= ui('table-wrap') ?>">
+            <table class="<?= ui('table') ?>" data-evo-sort>
                 <thead>
                     <tr>
                         <th scope="col">Registrar</th>
@@ -56,7 +44,7 @@ $dataFile   = $pluginPath . '/data/tld_exceptions.txt';
                     $tldSafe = htmlspecialchars($entry['tld']);
                 ?>
                     <tr>
-                        <td><span class="badge bg-secondary"><?= strtoupper($regSafe) ?></span></td>
+                        <td><?= evoBadge('neutral', strtoupper($entry['registrar'])) ?></td>
                         <td><code>.<?= $tldSafe ?></code></td>
                     </tr>
                 <?php endforeach; ?>
@@ -68,4 +56,4 @@ $dataFile   = $pluginPath . '/data/tld_exceptions.txt';
     }
     ?>
 
-</div>
+<?php evoPageEnd(); ?>

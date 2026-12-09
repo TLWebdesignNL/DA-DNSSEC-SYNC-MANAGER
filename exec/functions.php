@@ -317,3 +317,97 @@ function deleteCredentials($username, $credsDir) {
 function credentialsExist($username, $credsDir) {
     return file_exists($credsDir . '/' . $username . '.conf');
 }
+
+/*
+ * Look and feel: class lists of DirectAdmin's Evolution skin (taken from its own components on DA 1.716), so the pages
+ * look like the panel's own; exec/base.php loads the panel's stylesheets into the plugin frame. Kept in one place:
+ * when a DA update renames something, fix it here. evo-* classes are this plugin's own (base.php) for what the skin
+ * has no class for.
+ */
+const EVO_UI = [
+    'title'          => 'm-0 truncate font-sans text-lg font-medium leading-relaxed md:text-2xl',
+    'title-bar'      => 'flex grow items-center gap-2 overflow-hidden sm:border-b',
+    'stack'          => 'flex flex-col gap-6',
+    'heading'        => 'm-0 text-lg font-medium',
+    'muted'          => 'm-0 text-gray-600 dark:text-gray-400',
+    'hint'           => 'text-xs text-gray-600 dark:text-gray-400',
+    'tabs'           => 'route-tabs',
+    'tab'            => 'tw-button -tw-button-plain -tw-button-primary -tw-button-xs rounded-md focus:border-0',
+    'tab-active'     => 'tw-button -tw-button-outline -tw-button-primary -tw-button-xs rounded-md focus:border-0',
+    'table-wrap'     => 'tw-table-wrapper',
+    'table'          => 'tw-table m-0 min-w-full border-collapse border-spacing-0 -separators-horizontal -spacing-default -striped-rows -align-left',
+    'button'         => 'tw-button -tw-button-solid -tw-button-primary -tw-button-sm rounded-md w-fit whitespace-nowrap',
+    'button-danger'  => 'tw-button -tw-button-solid -tw-button-danger -tw-button-sm rounded-md w-fit whitespace-nowrap',
+    'button-addon'   => 'tw-button -tw-button-outline -tw-button-neutral -tw-button-sm',
+    'row-button-del' => 'tw-button -tw-button-outline -tw-button-danger -tw-button-xs rounded-md w-fit',
+    'notice'         => 'flex min-h-16 w-full items-center gap-4 rounded-md px-4 py-2 text-sm font-medium leading-relaxed ring-1',
+    'notice-error'   => 'bg-danger-100/50 text-danger-700 ring-danger dark:bg-danger-900/25 dark:text-danger-200',
+    'notice-success' => 'bg-safe-100/50 text-safe-700 ring-safe dark:bg-safe-900/25 dark:text-safe-200',
+    'notice-info'    => 'bg-primary-100/50 text-primary-700 ring-primary dark:bg-primary-900/25 dark:text-primary-200',
+    'notice-warning' => 'evo-notice-warning ring-1',
+    'badge'          => 'inline-flex items-center font-sans font-medium px-2 py-1 gap-2 text-xs rounded-md',
+    'badge-neutral'  => 'bg-neutral-100 text-on-surface dark:border dark:border-neutral-700 dark:bg-neutral-900',
+    'badge-success'  => 'bg-safe-100 text-safe-800 dark:bg-safe-900/25 dark:text-safe-200',
+    'badge-error'    => 'bg-danger-100 text-danger-800 dark:bg-danger-900/25 dark:text-danger-200',
+    'badge-warning'  => 'evo-badge-warning',
+    'box'            => 'm-0 rounded border p-4',
+    'legend'         => 'px-1 text-lg font-medium',
+    'row-dim'        => 'text-gray-500',
+];
+
+/** Class attribute value for one or more EVO_UI keys. */
+function ui(...$keys) {
+    return implode(' ', array_map(function ($k) { return EVO_UI[$k]; }, $keys));
+}
+
+/** Heroicons (MIT), as the skin uses them in its notices. */
+const EVO_ICONS = [
+    'success' => 'M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z',
+    'error'   => 'M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z',
+    'warning' => 'M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z',
+    'info'    => 'M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a.75.75 0 000 1.5h.253a.25.25 0 01.244.304l-.459 2.066A1.75 1.75 0 0010.747 15H11a.75.75 0 000-1.5h-.253a.25.25 0 01-.244-.304l.459-2.066A1.75 1.75 0 009.253 9H9z',
+];
+
+/** A notice like the skin's own, as a string; $html is already escaped markup. type: success, error, warning, info. */
+function evoNoticeHtml($type, $html) {
+    return '<div class="' . ui('notice', 'notice-' . $type) . '" role="' . ($type === 'error' ? 'alert' : 'status') . '">'
+        . '<svg class="size-8 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="'
+        . EVO_ICONS[$type] . '"/></svg><div class="grow word-break-word">' . $html . '</div></div>';
+}
+
+function evoNotice($type, $html) {
+    echo evoNoticeHtml($type, $html);
+}
+
+/** A badge; type: neutral, success, error, warning. $text is plain text. */
+function evoBadge($type, $text) {
+    return '<span class="' . ui('badge', 'badge-' . $type) . '">' . htmlspecialchars($text) . '</span>';
+}
+
+/**
+ * Page title, tabs and the flash message; opens the page container that evoPageEnd() closes.
+ * $level: admin or reseller; $active: the page file of the active tab ('' for the first tab).
+ */
+function evoPageStart($level, $active, $flash = '', $flashOk = false) {
+    $base = $level === 'admin' ? '/CMD_PLUGINS_ADMIN/da_dnssec_sync_manager' : '/CMD_PLUGINS_RESELLER/da_dnssec_sync_manager';
+    $tabs = ['' => 'Domain Exceptions', 'tld_exceptions.html' => 'TLD Exceptions', 'credentials.html' => 'Credentials'];
+    if ($level === 'admin') {
+        $tabs += ['status.html' => 'Status', 'logs.html' => 'Logs'];
+    }
+    echo '<div class="evo-page"><div class="flex flex-col gap-2 pb-4"><div class="' . ui('title-bar') . '">'
+        . '<h2 class="' . ui('title') . '">DNSSEC Sync Manager</h2></div></div><div class="' . ui('stack') . '">';
+    echo '<nav class="' . ui('tabs') . '">';
+    foreach ($tabs as $page => $label) {
+        $on = $page === $active;
+        echo '<a class="' . ui($on ? 'tab-active' : 'tab') . '"' . ($on ? ' aria-current="page"' : '')
+            . ' href="' . $base . ($page !== '' ? '/' . $page : '') . '">' . htmlspecialchars($label) . '</a>';
+    }
+    echo '</nav>';
+    if ($flash !== '') {
+        evoNotice($flashOk ? 'success' : 'error', $flash);   // the pages pass $flash already escaped
+    }
+}
+
+function evoPageEnd() {
+    echo '</div></div>';
+}
