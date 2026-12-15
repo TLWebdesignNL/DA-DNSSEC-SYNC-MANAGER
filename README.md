@@ -69,7 +69,9 @@ yum install libxml2         # CentOS/RHEL
 
 In the DA panel, go to **Plugin → Credentials** and select **Realtime Register**. Enter an API key: create one in the Realtime Register portal on your profile page, or as an admin under **Account details → Users**. The key is shown only once when it is created.
 
-The plugin sets the domain's DNSSEC key data (ZSK and KSK, like the other registrars) through Realtime Register's REST API v2. Realtime Register removes DS records that match the keys it receives. Some registries process the change later: the domain then shows **Pending** on the Status page until the next sync confirms it.
+The plugin sets the domain's DNSSEC key data (ZSK and KSK, like the other registrars) through Realtime Register's REST API v2; the keys it sends replace those Realtime Register has. Realtime Register removes DS records that match the keys it receives. Some registries process the change later: the domain then shows **Pending** on the Status page until the next sync confirms it.
+
+Realtime Register does not accept keys for a domain whose DNS it hosts itself (a DNS zone active there); the Status page then says so. Point such a domain to your own nameservers and remove the zone at Realtime Register, or exclude it.
 
 ---
 

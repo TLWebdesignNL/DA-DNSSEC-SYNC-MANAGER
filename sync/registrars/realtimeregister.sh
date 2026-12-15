@@ -8,8 +8,10 @@
 # API (https://dm.realtimeregister.com/docs/api/domains):
 #   GET  /v2/domains/{domain}          the domain, with its DNSSEC keys in keyData[]
 #                                      ({protocol, flags, algorithm, publicKey})
-#   POST /v2/domains/{domain}/update   {"keyData": [...]} sets the domain's keys.
+#   POST /v2/domains/{domain}/update   {"keyData": [...]} replaces the domain's keys.
 #                                      200 = updated; 202 = accepted, the registry finishes it later.
+# Errors are JSON {"type", "message", "violations": [{"field", "message"}]}; an unknown domain is a 404 with an
+# empty body. keyData cannot be set while Realtime Register hosts the domain's DNS (a zone in the GET response).
 
 RTR_API="https://api.yoursrs.com/v2"
 
@@ -62,12 +64,16 @@ rtr_request() {
     rm -f "$out" "$hdr"
 }
 
-# The error in RTR_BODY as "<type>: <message>", or the start of the raw body when it is not that JSON.
+# ": <type>: <message> (<field>: <message>; ...)" for the error in RTR_BODY, or ": " and the start of the raw body
+# when it is not that JSON; nothing for an empty body. Appended to a message as is.
 rtr_error_text() {
     local text
-    text=$(printf '%s' "$RTR_BODY" | jq -r '[.type, .message] | map(select(type == "string" and . != "")) | join(": ")' 2>/dev/null)
+    text=$(printf '%s' "$RTR_BODY" | jq -r '
+        ([.type, .message] | map(select(type == "string" and . != "")) | join(": "))
+        + ([.violations[]? | [.field, .message] | map(select(type == "string")) | join(": ")]
+           | if length > 0 then " (" + join("; ") + ")" else "" end)' 2>/dev/null)
     [ -z "$text" ] && text=$(printf '%s' "$RTR_BODY" | tr -d '\r\n' | cut -c1-300)
-    printf '%s' "${text:-no response body}"
+    [ -n "$text" ] && printf ': %s' "$text"
 }
 
 # A domain's keys from a GET response on stdin, in a fixed shape and order for comparing.
@@ -119,17 +125,17 @@ if [ "$RTR_HTTP_CODE" != "200" ]; then
                 "Could not reach the Realtime Register API for $DOMAIN (network error or timeout)" ;;
         401|403)
             rtr_fail "Realtime Register refused the API key for $DOMAIN ($RTR_HTTP_CODE)" \
-                "Realtime Register refused the API key of reseller $RESELLER ($RTR_HTTP_CODE): $error_text" ;;
+                "Realtime Register refused the API key of reseller $RESELLER ($RTR_HTTP_CODE)$error_text" ;;
         404)
             rtr_fail "Domain $DOMAIN not found in Realtime Register ($RTR_HTTP_CODE)" \
-                "Domain not found in Realtime Register ($RTR_HTTP_CODE): $error_text" ;;
+                "Domain not found in Realtime Register ($RTR_HTTP_CODE)$error_text" ;;
         *)
             if [ "$error_type" = "ObjectDoesNotExist" ]; then
                 rtr_fail "Domain $DOMAIN not found in Realtime Register ($RTR_HTTP_CODE)" \
-                    "Domain not found in Realtime Register ($RTR_HTTP_CODE): $error_text"
+                    "Domain not found in Realtime Register ($RTR_HTTP_CODE)$error_text"
             else
                 rtr_fail "Could not fetch $DOMAIN from Realtime Register ($RTR_HTTP_CODE)" \
-                    "Could not fetch the domain from Realtime Register ($RTR_HTTP_CODE): $error_text"
+                    "Could not fetch the domain from Realtime Register ($RTR_HTTP_CODE)$error_text"
             fi ;;
     esac
 fi
@@ -150,6 +156,11 @@ if [ "$CURRENT_SORTED" = "$WANTED_SORTED" ]; then
     rtr_finish
 fi
 
+if printf '%s' "$RTR_BODY" | jq -e '.zone != null' > /dev/null 2>&1; then
+    rtr_fail "DNSSEC not synced for $DOMAIN: DNS hosted at Realtime Register" \
+        "Realtime Register hosts the DNS for $DOMAIN (a DNS zone is active there), so it does not accept DNSSEC keys from DirectAdmin. Point the domain to your own nameservers and remove the zone at Realtime Register, or exclude the domain."
+fi
+
 echo "Realtime Register keys differ from DirectAdmin — updating"
 UPDATE_BODY=$(jq -cn --argjson keys "$WANTED_KEYS" '{keyData: $keys}')
 echo "POST /domains/$DOMAIN/update with: $UPDATE_BODY"
@@ -164,7 +175,7 @@ case "$RTR_HTTP_CODE" in
             "Could not reach the Realtime Register API to update $DOMAIN (network error or timeout)" ;;
     *)
         rtr_fail "DNSSEC update failed for $DOMAIN at Realtime Register ($RTR_HTTP_CODE)" \
-            "DNSSEC update failed at Realtime Register ($RTR_HTTP_CODE): $(rtr_error_text)" ;;
+            "DNSSEC update failed at Realtime Register ($RTR_HTTP_CODE)$(rtr_error_text)" ;;
 esac
 
 UPDATE_CODE="$RTR_HTTP_CODE"
