@@ -832,10 +832,11 @@ function evoCredentialsForms($level, $username, $credsDir) {
         echo '</fieldset>';
     }
 
+    echo '<div class="evo-cards">';   // the registrars side by side, wrapping when the page is narrow
     foreach (REGISTRARS as $id => $def) {
         $isSet   = in_array($id, $configured, true);
         $idSafe  = htmlspecialchars($id);
-        echo '<fieldset class="' . ui('box') . ' max-w-2xl"><legend class="' . ui('legend') . '">' . htmlspecialchars($def['name']) . '</legend>';
+        echo '<fieldset class="' . ui('box') . '"><legend class="' . ui('legend') . '">' . htmlspecialchars($def['name']) . '</legend>';
         echo '<div class="mb-3 flex flex-wrap gap-2">'
             . ($isSet ? evoBadge('success', 'Configured') : evoBadge('neutral', 'Not configured'))
             . ($id === $default ? evoBadge('neutral', 'Default') : '') . '</div>';
@@ -857,18 +858,19 @@ function evoCredentialsForms($level, $username, $credsDir) {
             }
             echo '</div>';
         }
-        echo '<div class="flex flex-wrap items-center gap-2"><button type="submit" class="' . ui('button') . '">Save</button>';
+        echo '<div class="evo-card-actions flex flex-wrap items-center gap-2"><button type="submit" class="' . ui('button') . '">Save</button>';
         if ($isSet) {
             // The Remove button belongs to its own form, below (forms cannot be nested).
             echo '<button type="submit" form="remove-' . $idSafe . '" class="' . ui('button-danger') . '">Remove</button>';
         }
         echo '</div></form>';
         if ($isSet) {
-            echo '<form id="remove-' . $idSafe . '" method="post" action="' . $action . '" class="hidden">'
+            echo '<form id="remove-' . $idSafe . '" method="post" action="' . $action . '" hidden>'
                 . '<input type="hidden" name="action" value="delete"><input type="hidden" name="registrar" value="' . $idSafe . '"></form>';
         }
         echo '</fieldset>';
     }
+    echo '</div>';
     ?>
 <script>
 function toggleVisibility(btn, fieldId) {

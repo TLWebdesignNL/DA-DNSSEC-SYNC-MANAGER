@@ -42,6 +42,11 @@ html.evo-loading body { visibility: hidden; }
 .evo-log { margin: 0; max-height: 60rem; overflow-y: auto; white-space: pre-wrap; word-break: break-all; font-size: 1.1rem;
     line-height: 1.6; padding: 1.2rem 1.6rem; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-normal); }
 .evo-break { word-break: break-word; overflow-wrap: anywhere; }
+/* Cards side by side (the registrars on the Credentials page), as many per row as fit, the buttons level at the bottom. */
+.evo-cards { display: grid; gap: 1.6rem; grid-template-columns: repeat(auto-fit, minmax(28rem, 1fr)); }
+.evo-cards > fieldset { display: flex; flex-direction: column; min-width: 0; }
+.evo-cards > fieldset > form:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 auto; }
+.evo-cards .evo-card-actions { margin-top: auto; }
 .evo-nowrap { white-space: nowrap; }
 .evo-notice-warning { background-color: rgb(var(--ui-warning-100) / .5); color: rgb(var(--ui-warning-700));
     --tw-ring-color: rgb(var(--ui-warning-500)); }
