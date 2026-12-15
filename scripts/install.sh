@@ -68,8 +68,8 @@ if [ ! -f "$PLUGIN_PATH/data/tld_exceptions.txt" ]; then
     chmod 644 "$PLUGIN_PATH/data/tld_exceptions.txt"
 fi
 
-# Restore what an earlier uninstall saved (exclusions, TLD exceptions, domain registrars, credentials), where this
-# install has nothing yet.
+# Restore what an earlier uninstall saved (exclusions, TLD exceptions, domain registrars, DNSSEC for new domains,
+# credentials), where this install has nothing yet.
 BACKUP_DIR="/root/da_dnssec_sync_manager_backup"
 LEGACY_BACKUP="/usr/local/directadmin/plugins/da_dnssec_sync_manager_excluded_backup.txt"   # uninstall before 4.3.0
 restore_file() {
@@ -82,6 +82,7 @@ restore_file "$BACKUP_DIR/excluded.txt"       "$PLUGIN_PATH/data/excluded.txt"
 restore_file "$LEGACY_BACKUP"                 "$PLUGIN_PATH/data/excluded.txt"
 restore_file "$BACKUP_DIR/tld_exceptions.txt" "$PLUGIN_PATH/data/tld_exceptions.txt"
 restore_file "$BACKUP_DIR/domain_registrars.txt" "$PLUGIN_PATH/data/domain_registrars.txt"
+restore_file "$BACKUP_DIR/auto_dnssec.txt"    "$PLUGIN_PATH/data/auto_dnssec.txt"
 for conf in "$BACKUP_DIR"/credentials/*.conf; do
     [ -f "$conf" ] || continue
     if [ ! -e "$PLUGIN_PATH/data/credentials/$(basename "$conf")" ]; then
@@ -91,7 +92,7 @@ for conf in "$BACKUP_DIR"/credentials/*.conf; do
 done
 rm -rf "$BACKUP_DIR"
 rm -f "$LEGACY_BACKUP"
-for f in excluded.txt tld_exceptions.txt domain_registrars.txt; do
+for f in excluded.txt tld_exceptions.txt domain_registrars.txt auto_dnssec.txt; do
     if [ -f "$PLUGIN_PATH/data/$f" ]; then
         chown diradmin:diradmin "$PLUGIN_PATH/data/$f"
         chmod 644 "$PLUGIN_PATH/data/$f"
@@ -106,7 +107,8 @@ if [ -d /etc/logrotate.d ]; then
     chmod 644 /etc/logrotate.d/da_dnssec_sync_manager
 fi
 
-# Every minute, root runs the syncs queued from the plugin pages (Sync now, Find registrar, a changed registrar)
+# Every minute, root collects the DNSSEC state of the zones and runs the requests queued from the plugin pages and
+# the hooks for new domains
 if [ -d /etc/cron.d ]; then
     cp "$PLUGIN_PATH/scripts/cron.conf" /etc/cron.d/da_dnssec_sync_manager
     chown root:root /etc/cron.d/da_dnssec_sync_manager
@@ -154,6 +156,27 @@ else
     printf '\n# Added by da_dnssec_sync_manager\nbash %s\n' "$SYNC_SCRIPT_PATH" >> "$HOOK_PATH"
     echo "Appended sync script call to existing $HOOK_PATH"
 fi
+
+# DNSSEC for new domains: a hook in DirectAdmin's hook folders for each way a domain is created. A hook only queues the
+# domain (sync/new-domain.sh); whether DNSSEC is turned on for it is up to its reseller's setting on the Domains tab.
+for hook in user_create_post:domain domain_create_post:domain domain_pointer_create_post:from; do
+    dir="$CUSTOM_PATH/${hook%%:*}"
+    if [ ! -d "$dir" ]; then
+        mkdir -p "$dir"
+        chown diradmin:diradmin "$dir"
+        chmod 700 "$dir"
+    fi
+    cat > "$dir/da_dnssec_sync_manager.sh" <<EOF
+#!/bin/bash
+$MARKER
+# Queues a new domain for the DA DNSSEC Sync Manager plugin, which turns DNSSEC on for it when its reseller wants that.
+/bin/bash $PLUGIN_PATH/sync/new-domain.sh "\$${hook#*:}" "\$username" > /dev/null 2>&1
+exit 0
+EOF
+    chown diradmin:diradmin "$dir/da_dnssec_sync_manager.sh"
+    chmod 700 "$dir/da_dnssec_sync_manager.sh"
+done
+echo "Hooks for new domains installed"
 
 echo "DA DNSSEC Sync Manager installed successfully."
 exit 0

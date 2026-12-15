@@ -1,6 +1,6 @@
 # DA DNSSEC Sync Manager
 
-A DirectAdmin plugin that automatically syncs DNSSEC keys to your domain registrar after every DNSSEC signing event. Supports ODR (Open Domain Registry), OXXA and Realtime Register.
+A DirectAdmin plugin that automatically syncs DNSSEC keys to your domain registrar after every DNSSEC signing event, and can turn DNSSEC on for domains: one at a time, all at once, or by itself for every new domain. Supports ODR (Open Domain Registry), OXXA and Realtime Register.
 
 ---
 
@@ -22,6 +22,10 @@ Each reseller sets up their own registrars and credentials through the plugin UI
 
 **Sync now, Find registrar.** The plugin pages run as `diradmin`, which cannot read the DNSSEC keys. The buttons on the Domains tab (and a changed registrar) therefore put a request in a queue, which a root cron job (`/etc/cron.d/da_dnssec_sync_manager`) runs every minute.
 
+**Turning DNSSEC on.** The Domains tab shows per domain whether DNSSEC is on. **Turn on DNSSEC** (per domain, or for all domains without it at once) has DirectAdmin generate the keys and sign the zone, exactly as the Generate Keys and Sign buttons under DNS Administration do: through DirectAdmin's API (`CMD_API_DNS_ADMIN`, as the admin, with a short-lived login key from `da api-url`), so DirectAdmin also points `named.conf` at the signed zone. The plugin then has DirectAdmin reload named and waits until every nameserver of the domain serves the signed zone: named here (`rndc zonestatus`) and each server in the domain's NS records (same SOA serial and DNSKEY records, checked with `dig`; on a Multi-Server Setup DirectAdmin sends the signed zone to the other servers within about a minute). Only then are the keys sent to the registrar, as a DS record for keys that a nameserver does not serve would make the domain fail for validating resolvers. Before signing, the plugin checks that the domain's nameservers serve this server's zone at all: a domain whose DNS is elsewhere (Cloudflare, say) keeps DNSSEC off. **Sync now** and **Find registrar** make the same check before they send keys. From then on DirectAdmin keeps the zone signed (it re-signs on every change and monthly). Requests from the Domains tab send no notifications: the tab shows the result.
+
+**DNSSEC for new domains.** A reseller (or the admin) can turn on *DNSSEC for new domains* on the Domains tab: every new domain and domain pointer that uses its registrar credentials then gets DNSSEC within a minute of being created, and its keys go to the registrar. The plugin installs hooks for this in DirectAdmin's hook folders (`user_create_post`, `domain_create_post`, `domain_pointer_create_post`); they only queue the domain. A new domain that does not use this server's nameservers yet, or that none of the registrars has yet (just registered, or still being transferred), is tried again every 6 hours for 7 days; only then does the usual "not found" notification go out. Domains whose DNS is not on this server, or with a TLD exception for their registrar, are left as they are.
+
 When the plugin is deactivated in the Plugin Manager, the hook still runs but the sync script stops at once: nothing is synced until the plugin is activated again.
 
 ---
@@ -32,6 +36,8 @@ When the plugin is deactivated in the Plugin Manager, the hook still runs but th
 - `jq` — required for all registrars
 - `curl` — required for all registrars
 - `xmllint` (`libxml2-utils`) — required for OXXA only
+- DNSSEC enabled in DirectAdmin (`dnssec=1`; `da config-set dnssec 1`) — to turn DNSSEC on for domains
+- `dig` (`bind-utils` / `bind9-dnsutils`, normally installed with BIND) — to check a domain's nameservers before its keys are sent
 
 ---
 
@@ -48,7 +54,8 @@ The install script will:
 - Install the sync script at `/usr/local/directadmin/scripts/custom/da-odr-dnssec-sync.sh`
 - Create or update `/usr/local/directadmin/scripts/custom/dnssec_sign_post.sh` to call the sync script
 - Install a logrotate rule for the sync log (`/etc/logrotate.d/da_dnssec_sync_manager`)
-- Install the cron job that runs the queued syncs every minute (`/etc/cron.d/da_dnssec_sync_manager`)
+- Install the cron job that runs the queued requests every minute and notes which zones have DNSSEC (`/etc/cron.d/da_dnssec_sync_manager`)
+- Install the hooks for new domains (`da_dnssec_sync_manager.sh` in `/usr/local/directadmin/scripts/custom/user_create_post/`, `domain_create_post/` and `domain_pointer_create_post/`)
 - Restore the settings an earlier uninstall saved (see [Uninstalling](#uninstalling))
 
 After installation, each reseller needs to configure their registrar credentials via the plugin UI before syncing will work.
@@ -56,8 +63,6 @@ After installation, each reseller needs to configure their registrar credentials
 ---
 
 ## Registrar setup
-
-### ODR (Open Domain Registry)
 
 On the plugin's **Credentials** tab, every registrar has its own section: fill in the ones you have domains at. The first registrar you set up becomes your default registrar; change it under **Default registrar**. Removing a registrar's credentials leaves the others alone.
 
@@ -101,18 +106,22 @@ Each entry supports:
 - **Expires** — optional date after which the exclusion is automatically ignored
 
 ### Domains
-Every domain and domain pointer on the server, with the reseller whose credentials it uses, its registrar and its last sync result. Per domain:
-- **Registrar** — *Default* (the reseller's default registrar) or one of the registrars that reseller has credentials for. Changing it queues a sync at the new registrar.
+Every domain and domain pointer on the server, with the reseller whose credentials it uses, whether DNSSEC is on, its registrar and its last sync result. Per domain:
+- **DNSSEC** — *On* (signed zone), *Not signed* (keys, but the zone is not signed), *Off*, or what is happening (*Turn on queued*, *Turning on…*, a new domain that is tried again). Filter the list on it with the *All domains* menu.
+- **Registrar** — *Default* (the reseller's default registrar) or one of the registrars that reseller has credentials for. Changing it queues a sync at the new registrar (once DNSSEC is on).
+- **Turn on DNSSEC** (while DNSSEC is off) — DirectAdmin generates the keys and signs the zone, then the keys go to the registrar. Not for domains without registrar credentials or on the exclusion list.
 - **Sync now** — queues a sync.
 - **Find registrar** — asks every registrar with credentials (except OXXA) whether it has the domain; when exactly one does, the domain is set to that registrar and synced there.
 
-Queued requests run within a minute; the page refreshes by itself while any are waiting. A warning appears when requests have waited for more than five minutes (cron job missing or cron not running).
+Above the list: **DNSSEC for new domains** (your own setting, for the domains that use your credentials) and **Turn on DNSSEC for all … domains without it**, which queues every domain the button can be used for; they are done one after the other.
+
+Queued requests run within a minute; the page refreshes by itself while any are waiting or running. A warning appears when requests have waited for more than five minutes (cron job missing or cron not running), and when DNSSEC is turned off in DirectAdmin.
 
 ### TLD Exceptions
 Per-registrar list of TLDs to skip entirely — no API call is made. Used when a registrar does not support DNSSEC for a given TLD (e.g. `.care` or `.nu` at ODR). The list is empty by default; admins add entries via the UI.
 
 ### Credentials
-Set up your own registrar credentials (used for the domains of the admin account and of users the admin created). Also shows which registrars each reseller has set up, and their default.
+Set up your own registrar credentials (used for the domains of the admin account and of users the admin created). Also shows which registrars each reseller has set up, their default, and whether they have DNSSEC for new domains on.
 
 ### Status
 A dashboard showing the last sync result, and the registrar used, for every domain that has been processed. Statuses:
@@ -130,7 +139,7 @@ Displays the last 2000 lines of `/var/log/da-odr-dnssec-sync.log` with a live fi
 
 Resellers have access to:
 - **Domain Exceptions** — manage exclusions for their own domains and those of their users only
-- **Domains** — their own domains and their users' domains: registrar per domain, last sync result, Sync now and Find registrar (as on the admin's Domains tab)
+- **Domains** — their own domains and their users' domains: DNSSEC per domain, registrar per domain, last sync result, Turn on DNSSEC, Sync now and Find registrar, and their setting for DNSSEC for new domains (as on the admin's Domains tab)
 - **TLD Exceptions** — read-only view of the TLD exception list
 - **Credentials** — set up their registrars (API keys/passwords) and choose their default registrar
 
@@ -138,17 +147,17 @@ Resellers have access to:
 
 ## Upgrading
 
-Go to **Admin Panel → Plugin Manager** and click **Update**. The plugin fetches the latest tarball from GitHub and runs `update.sh`, which reapplies permissions, updates the sync script and (re)installs the logrotate rule and the cron job. Existing credentials files keep working: the registrar in them becomes the reseller's default.
+Go to **Admin Panel → Plugin Manager** and click **Update**. The plugin fetches the latest tarball from GitHub and runs `update.sh`, which reapplies permissions, updates the sync script and (re)installs the logrotate rule, the cron job and the hooks for new domains. Existing credentials files keep working: the registrar in them becomes the reseller's default.
 
 ---
 
 ## Uninstalling
 
 Go to **Admin Panel → Plugin Manager** and click **Uninstall**. The uninstall script:
-- Saves the exclusion list, the TLD exceptions, the registrar chosen per domain and the registrar credentials to `/root/da_dnssec_sync_manager_backup/` (root-only); a later install restores them and removes the folder. Delete the folder yourself to remove them for good
+- Saves the exclusion list, the TLD exceptions, the registrar chosen per domain, who has DNSSEC for new domains on, and the registrar credentials to `/root/da_dnssec_sync_manager_backup/` (root-only); a later install restores them and removes the folder. Delete the folder yourself to remove them for good
 - Removes the plugin files and the sync script at `/usr/local/directadmin/scripts/custom/da-odr-dnssec-sync.sh`
 - Removes `dnssec_sign_post.sh` if this plugin created it, or otherwise only the lines the install appended to it
-- Removes the logrotate rule and the cron job
+- Removes the hooks for new domains, the logrotate rule and the cron job. DNSSEC stays on for the domains that have it: DirectAdmin keeps signing them
 
 ---
 
@@ -160,7 +169,12 @@ Go to **Admin Panel → Plugin Manager** and click **Uninstall**. The uninstall 
 | `data/tld_exceptions.txt` | TLD exception list — one `registrar\|tld` per line |
 | `data/credentials/<user>.conf` | Per-reseller registrar credentials (chmod 600): the fields of every registrar set up, and `REGISTRAR`, the default |
 | `data/domain_registrars.txt` | Registrar chosen per domain — `domain\|registrar\|set_by\|date`; `set_by` is a user, `auto` (found by the sync) or `lookup` (Find registrar) |
-| `data/sync_queue.txt` | Queued requests from the Domains tab — `domain\|action\|user\|time`, action `sync` or `lookup` |
+| `data/sync_queue.txt` | Queued requests from the Domains tab and the hooks for new domains — `domain\|action\|user\|time`, action `sync`, `lookup`, `enable` (turn DNSSEC on) or `new` (a new domain) |
+| `data/sync_running.txt` | What the cron job's current run still has to do (root) |
+| `data/dnssec_state.txt` | Written every minute by the cron job (root): `#dnssec=1` (DNSSEC on in DirectAdmin), then `domain\|signed` or `domain\|keys` per zone with keys |
+| `data/auto_dnssec.txt` | Users with DNSSEC for new domains on, one per line |
+| `data/retry.txt` | New domains to try again (not on this server's nameservers yet, or at no registrar yet) — `domain\|next try\|until` (epoch seconds) |
+| `data/enabling/<domain>` | Marks a domain DNSSEC is being turned on for (a few minutes), so the sign hook leaves the sync to the plugin |
 | `data/sync/<domain>.json` | Last sync status per domain, with the registrar used |
 
 ---

@@ -541,11 +541,17 @@ function credentialsExist($username, $credsDir) {
 }
 
 /*
- * Domains, the registrar chosen per domain, and the sync queue.
+ * Domains, the registrar chosen per domain, DNSSEC per domain, and the sync queue.
  *   data/domain_registrars.txt  domain|registrar|set_by|date   set_by: a user, 'auto' (found by the sync script after
  *                               "not found" at the default) or 'lookup' (a registrar search)
- *   data/sync_queue.txt         domain|action|requested_by|time   action: sync or lookup; run by root's cron job
- *                               (sync/process-queue.sh), as the pages cannot read the DNSSEC keys
+ *   data/sync_queue.txt         domain|action|requested_by|time   action: sync, lookup, enable (turn DNSSEC on) or new
+ *                               (a new domain, from the hooks); run by root's cron job (sync/process-queue.sh), as the
+ *                               pages can neither read the DNSSEC keys nor have DirectAdmin sign a zone
+ *   data/sync_running.txt       domain|action|requested_by: what the cron job's current run has still to do (root)
+ *   data/dnssec_state.txt       "#dnssec=1" (DNSSEC on in DirectAdmin), then domain|signed or domain|keys (keys, zone
+ *                               not signed) per zone with keys; written every minute by the cron job (root)
+ *   data/auto_dnssec.txt        the users with "Turn on DNSSEC for new domains" on, one per line
+ *   data/retry.txt              domain|next try|until: new domains not at any registrar yet, tried again (root)
  */
 const PLUGIN_DATA_DIR = '/usr/local/directadmin/plugins/da_dnssec_sync_manager/data';
 
@@ -657,33 +663,146 @@ function setDomainRegistrar($domain, $registrar, $setBy, $dataDir = PLUGIN_DATA_
     return true;
 }
 
-/** Queues a sync or registrar search for root's cron job. */
+/** The queue actions, ranked as the cron job ranks them for one domain: the highest wins (it includes the others). */
+const QUEUE_ACTIONS = ['sync' => 1, 'lookup' => 2, 'new' => 3, 'enable' => 4];
+
+/** Queues a request (sync, lookup or enable) for root's cron job. */
 function enqueueSync($domain, $action, $requestedBy, $dataDir = PLUGIN_DATA_DIR) {
-    if (!in_array($action, ['sync', 'lookup'], true)) {
+    return enqueueSyncs([$domain], $action, $requestedBy, $dataDir);
+}
+
+/** Queues the same request for several domains at once. */
+function enqueueSyncs(array $domains, $action, $requestedBy, $dataDir = PLUGIN_DATA_DIR) {
+    if (!in_array($action, ['sync', 'lookup', 'enable'], true) || empty($domains)) {
         return false;
+    }
+    $lines = '';
+    foreach ($domains as $domain) {
+        $lines .= $domain . '|' . $action . '|' . $requestedBy . '|' . time() . "\n";
     }
     $file = $dataDir . '/sync_queue.txt';
     $new  = !file_exists($file);
-    $ok   = file_put_contents($file, $domain . '|' . $action . '|' . $requestedBy . '|' . time() . "\n", FILE_APPEND | LOCK_EX) !== false;
+    $ok   = file_put_contents($file, $lines, FILE_APPEND | LOCK_EX) !== false;
     if ($ok && $new) {
         chmod($file, 0644);
     }
     return $ok;
 }
 
-/** What is waiting in the queue: domain => ['action' (lookup wins over sync), 'time' (earliest)]. */
+/**
+ * What is waiting in the queue or being run: domain => ['action' (the one that wins), 'time' (earliest; 0 while
+ * running), 'running' (the cron job's current run has it)].
+ */
 function queuedSyncs($dataDir = PLUGIN_DATA_DIR) {
-    $file   = $dataDir . '/sync_queue.txt';
+    $result = [];
+    $add = function ($line, $running) use (&$result) {
+        $p = explode('|', $line);
+        if (count($p) < 2 || !isset(QUEUE_ACTIONS[$p[1]])) return;
+        $time = $running ? 0 : (int) ($p[3] ?? 0);
+        if (!isset($result[$p[0]])) {
+            $result[$p[0]] = ['action' => $p[1], 'time' => $time, 'running' => $running];
+            return;
+        }
+        $r = &$result[$p[0]];
+        if (QUEUE_ACTIONS[$p[1]] > QUEUE_ACTIONS[$r['action']]) $r['action'] = $p[1];
+        $r['running'] = $r['running'] || $running;
+        $r['time']    = $r['time'] === 0 ? $time : ($time === 0 ? $r['time'] : min($r['time'], $time));
+    };
+    foreach (['sync_running.txt' => true, 'sync_queue.txt' => false] as $name => $running) {
+        $file = $dataDir . '/' . $name;
+        foreach (is_readable($file) ? file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $line) {
+            $add($line, $running);
+        }
+    }
+    return $result;
+}
+
+/**
+ * DNSSEC in DirectAdmin and per zone, as root's cron job last saw it (data/dnssec_state.txt):
+ * ['known' => the cron job has written it, 'enabled' => DNSSEC on in DirectAdmin (null: unknown),
+ *  'domains' => domain => 'signed' or 'keys' (keys, zone not signed); a zone that is not listed has no keys].
+ */
+function readDnssecState($dataDir = PLUGIN_DATA_DIR) {
+    $file   = $dataDir . '/dnssec_state.txt';
+    $result = ['known' => false, 'enabled' => null, 'domains' => []];
+    if (!is_readable($file)) {
+        return $result;
+    }
+    $result['known'] = true;
+    foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+        if (strpos($line, '#dnssec=') === 0) {
+            $v = trim(substr($line, 8));
+            $result['enabled'] = $v === '1' ? true : ($v === '0' ? false : null);
+            continue;
+        }
+        $p = explode('|', $line);
+        if (count($p) >= 2 && in_array($p[1], ['signed', 'keys'], true)) {
+            $result['domains'][$p[0]] = $p[1];
+        }
+    }
+    return $result;
+}
+
+/** signed, keys or off (no keys); unknown when the cron job has not written the state yet. */
+function dnssecOf($state, $domain) {
+    return $state['known'] ? ($state['domains'][$domain] ?? 'off') : 'unknown';
+}
+
+/** The users with "Turn on DNSSEC for new domains" on. */
+function autoDnssecUsers($dataDir = PLUGIN_DATA_DIR) {
+    $file = $dataDir . '/auto_dnssec.txt';
+    return is_readable($file) ? array_values(array_filter(array_map('trim', file($file, FILE_IGNORE_NEW_LINES)), 'strlen')) : [];
+}
+
+/** Turns "Turn on DNSSEC for new domains" on or off for $user. */
+function setAutoDnssec($user, $on, $dataDir = PLUGIN_DATA_DIR) {
+    $file = $dataDir . '/auto_dnssec.txt';
+    $new  = !file_exists($file);
+    $fh   = @fopen($file, 'c+');
+    if (!$fh) {
+        return false;
+    }
+    flock($fh, LOCK_EX);
+    $users = array_values(array_filter(array_map('trim', explode("\n", stream_get_contents($fh))), function ($u) use ($user) {
+        return $u !== '' && $u !== $user;
+    }));
+    if ($on) {
+        $users[] = $user;
+    }
+    sort($users);
+    ftruncate($fh, 0);
+    rewind($fh);
+    fwrite($fh, empty($users) ? '' : implode("\n", $users) . "\n");
+    fflush($fh);
+    flock($fh, LOCK_UN);
+    fclose($fh);
+    if ($new) {
+        chmod($file, 0644);
+    }
+    return true;
+}
+
+/** New domains that are tried again because no registrar had them yet: domain => ['next' => epoch, 'until' => epoch]. */
+function readRetries($dataDir = PLUGIN_DATA_DIR) {
+    $file   = $dataDir . '/retry.txt';
     $result = [];
     foreach (is_readable($file) ? file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $line) {
         $p = explode('|', $line);
-        if (count($p) < 2) continue;
-        $time = (int) ($p[3] ?? 0);
-        if (!isset($result[$p[0]])) {
-            $result[$p[0]] = ['action' => $p[1], 'time' => $time];
-        } else {
-            if ($p[1] === 'lookup') $result[$p[0]]['action'] = 'lookup';
-            $result[$p[0]]['time'] = min($result[$p[0]]['time'], $time);
+        if (count($p) >= 3 && ctype_digit($p[1]) && ctype_digit($p[2])) {
+            $result[$p[0]] = ['next' => (int) $p[1], 'until' => (int) $p[2]];
+        }
+    }
+    return $result;
+}
+
+/** The domains the exclusion list currently excludes (an expired exclusion no longer does): domain => true. */
+function excludedDomains($dataDir = PLUGIN_DATA_DIR) {
+    $file   = $dataDir . '/excluded.txt';
+    $result = [];
+    foreach (is_readable($file) ? file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $line) {
+        $entry = parseExclusionEntry($line);
+        if ($entry['domain'] !== '' && !isExclusionExpired($entry)) {
+            $result[$entry['domain']] = true;
         }
     }
     return $result;
