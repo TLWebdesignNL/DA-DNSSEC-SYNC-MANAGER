@@ -34,6 +34,13 @@ if [ -d /etc/logrotate.d ]; then
     chmod 644 /etc/logrotate.d/da_dnssec_sync_manager
 fi
 
+# Every minute, root runs the syncs queued from the plugin pages (Sync now, Find registrar, a changed registrar)
+if [ -d /etc/cron.d ]; then
+    cp "$PLUGIN_PATH/scripts/cron.conf" /etc/cron.d/da_dnssec_sync_manager
+    chown root:root /etc/cron.d/da_dnssec_sync_manager
+    chmod 644 /etc/cron.d/da_dnssec_sync_manager
+fi
+
 # Update the sync script only if it is already installed — never auto-install
 if [ -f "$SYNC_SCRIPT_PATH" ]; then
     if [ -f "$PLUGIN_PATH/sync/da-odr-dnssec-sync.sh" ]; then

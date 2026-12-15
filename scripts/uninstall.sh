@@ -6,13 +6,13 @@ HOOK_PATH="/usr/local/directadmin/scripts/custom/dnssec_sign_post.sh"
 BACKUP_DIR="/root/da_dnssec_sync_manager_backup"
 MARKER="# managed-by: da_dnssec_sync_manager"
 
-# Keep the settings for a later reinstall, which restores them: the exclusion list, the TLD exceptions and the
-# registrar credentials. Root-only, as the credentials hold API keys. Delete the folder to remove them for good.
+# Keep the settings for a later reinstall, which restores them: the exclusion list, the TLD exceptions, the
+# registrar chosen per domain and the registrar credentials. Root-only, as the credentials hold API keys. Delete the folder to remove them for good.
 if [ -d "$PLUGIN_PATH/data" ]; then
     rm -rf "$BACKUP_DIR"
     mkdir -p "$BACKUP_DIR"
     chmod 700 "$BACKUP_DIR"
-    for f in excluded.txt tld_exceptions.txt; do
+    for f in excluded.txt tld_exceptions.txt domain_registrars.txt; do
         [ -s "$PLUGIN_PATH/data/$f" ] && cp "$PLUGIN_PATH/data/$f" "$BACKUP_DIR/"
     done
     if [ -d "$PLUGIN_PATH/data/credentials" ]; then
@@ -44,6 +44,7 @@ if [ -f "$HOOK_PATH" ]; then
 fi
 
 rm -f /etc/logrotate.d/da_dnssec_sync_manager
+rm -f /etc/cron.d/da_dnssec_sync_manager
 
 echo "DA DNSSEC Sync Manager uninstalled."
 exit 0

@@ -349,13 +349,86 @@ function flashRedirectUrl($baseUrl, $result) {
     return $baseUrl . '?ok=' . $ok . '&flash=' . $flash;
 }
 
+/*
+ * Credentials: one file per reseller (or admin), data/credentials/<user>.conf, with bash single-quoted variables the
+ * sync script sources. It holds the fields of every registrar the reseller has set up (REGISTRARS[..]['fields'][..]
+ * ['conf']) and REGISTRAR: the default registrar, used for domains that have no registrar of their own.
+ */
+
+/** The credentials file's variables, key => value. */
+function readCredentials($username, $credsDir) {
+    $file = $credsDir . '/' . basename($username) . '.conf';
+    if (!is_readable($file)) return [];
+    $result = [];
+    foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+        if (preg_match("/^(\w+)='(.*)'$/", $line, $m)) {
+            $result[$m[1]] = str_replace("'\\''", "'", $m[2]);   // writeCredentials() writes ' as '\''
+        }
+    }
+    return $result;
+}
+
+/** Writes the variables (key => value) as the credentials file, REGISTRAR first; deletes the file when $creds is empty. */
+function writeCredentials($username, $credsDir, $creds) {
+    $file = $credsDir . '/' . basename($username) . '.conf';
+    if (empty($creds)) {
+        return !file_exists($file) || unlink($file);
+    }
+    if (!is_dir($credsDir)) {
+        mkdir($credsDir, 0700, true);
+        chown($credsDir, 'diradmin');
+    }
+    if (isset($creds['REGISTRAR'])) {
+        $creds = ['REGISTRAR' => $creds['REGISTRAR']] + $creds;
+    }
+    $content = '';
+    foreach ($creds as $key => $value) {
+        if (preg_match('/^\w+$/', $key)) {
+            $content .= $key . "='" . str_replace("'", "'\\''", $value) . "'\n";
+        }
+    }
+    if (file_put_contents($file, $content, LOCK_EX) === false) {
+        return false;
+    }
+    chmod($file, 0600);
+    chown($file, 'diradmin');
+    return true;
+}
+
+/** True when $creds hold every field of the registrar. */
+function registrarConfigured($creds, $registrar) {
+    if (!isset(REGISTRARS[$registrar])) {
+        return false;
+    }
+    foreach (REGISTRARS[$registrar]['fields'] as $field) {
+        if (($creds[$field['conf']] ?? '') === '') {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** The registrars $creds hold, in REGISTRARS order (as the sync script lists them). */
+function configuredRegistrars($creds) {
+    return array_values(array_filter(supportedRegistrars(), function ($id) use ($creds) {
+        return registrarConfigured($creds, $id);
+    }));
+}
+
+/** The default registrar, as the sync script picks it: REGISTRAR when set up, else the first one set up; '' if none. */
+function defaultRegistrar($creds) {
+    $configured = configuredRegistrars($creds);
+    $default    = $creds['REGISTRAR'] ?? 'odr';
+    return in_array($default, $configured, true) ? $default : ($configured[0] ?? '');
+}
+
 // The submitted value of one registrar field, trimmed.
 function credentialFieldValue($field, $name, $post) {
     $value = $post[$name] ?? '';
     return is_string($value) ? trim($value) : '';
 }
 
-// True when every field of the registrar was left empty (the save pages then keep the stored credentials).
+// True when every field of the registrar was left empty.
 function credentialFieldsBlank($registrar, $post) {
     if (!isset(REGISTRARS[$registrar])) {
         return false;
@@ -368,85 +441,269 @@ function credentialFieldsBlank($registrar, $post) {
     return true;
 }
 
-// Returns ['success' => bool, 'message' => string]
-// $registrar: a key of REGISTRARS
-// $fields: array of POST field name => value (only the registrar's own fields are read)
+/**
+ * Saves one registrar's credentials; the other registrars' stay. The first registrar set up becomes the default.
+ * $fields: POST field name => value (only the registrar's own fields are read). All fields empty for a registrar
+ * that is already set up: nothing changes.
+ * Returns ['success' => bool, 'message' => string]
+ */
 function saveCredentials($registrar, $fields, $username, $credsDir) {
     $registrar = strtolower(trim($registrar));
     if (!isset(REGISTRARS[$registrar])) {
         return ['success' => false, 'message' => 'Error: Unknown registrar.'];
     }
+    $def        = REGISTRARS[$registrar];
+    $creds      = readCredentials($username, $credsDir);
+    $hadDefault = defaultRegistrar($creds) !== '';
 
-    $escaped = function($v) { return str_replace("'", "'\\''", $v); };
-    $def    = REGISTRARS[$registrar];
-    $values = [];
+    if (credentialFieldsBlank($registrar, $fields) && registrarConfigured($creds, $registrar)) {
+        return ['success' => true, 'message' => 'No changes made — existing ' . $def['short'] . ' credentials kept.'];
+    }
 
     foreach ($def['fields'] as $name => $field) {
-        $values[$name] = credentialFieldValue($field, $name, $fields);
-        if ($values[$name] === '') {
+        $value = credentialFieldValue($field, $name, $fields);
+        if ($value === '') {
             return ['success' => false, 'message' => $def['required']];
         }
-    }
-
-    $confFields = [];
-    foreach ($def['fields'] as $name => $field) {
-        if (isset($field['pattern']) && !preg_match($field['pattern'], $values[$name])) {
+        if (isset($field['pattern']) && !preg_match($field['pattern'], $value)) {
             return ['success' => false, 'message' => $field['invalid']];
         }
-        $confFields[$field['conf']] = $values[$name];
+        $creds[$field['conf']] = $value;
     }
 
-    if (!is_dir($credsDir)) {
-        mkdir($credsDir, 0700, true);
-        chown($credsDir, 'diradmin');
+    if (!$hadDefault) {
+        $creds['REGISTRAR'] = $registrar;
     }
 
-    $file    = $credsDir . '/' . $username . '.conf';
-    $content = "REGISTRAR='" . $escaped($registrar) . "'\n";
-    foreach ($confFields as $key => $value) {
-        $content .= $key . "='" . $escaped($value) . "'\n";
-    }
-
-    if (file_put_contents($file, $content, LOCK_EX) === false) {
+    if (!writeCredentials($username, $credsDir, $creds)) {
         return ['success' => false, 'message' => 'Error: Could not write credentials file.'];
     }
-
-    chmod($file, 0600);
-    chown($file, 'diradmin');
-    return ['success' => true, 'message' => 'Credentials saved successfully.'];
+    return ['success' => true, 'message' => $def['short'] . ' credentials saved.'
+        . ($hadDefault ? '' : ' ' . $def['short'] . ' is your default registrar.')];
 }
 
-// Returns key => value pairs from a bash single-quoted credentials conf file
-function readCredentials($username, $credsDir) {
-    $file = $credsDir . '/' . $username . '.conf';
-    if (!file_exists($file)) return [];
+/**
+ * Removes one registrar's credentials; when it was the default, the next registrar set up becomes the default. The
+ * file goes when no registrar is left (or when $registrar is null: everything).
+ * Returns ['success' => bool, 'message' => string]
+ */
+function deleteCredentials($username, $credsDir, $registrar = null) {
+    if (!credentialsExist($username, $credsDir)) {
+        return ['success' => false, 'message' => 'Error: No credentials file found.'];
+    }
+    if ($registrar === null) {
+        return writeCredentials($username, $credsDir, [])
+            ? ['success' => true, 'message' => 'Credentials removed.']
+            : ['success' => false, 'message' => 'Error: Could not delete credentials file.'];
+    }
+    if (!isset(REGISTRARS[$registrar])) {
+        return ['success' => false, 'message' => 'Error: Unknown registrar.'];
+    }
+
+    $creds      = readCredentials($username, $credsDir);
+    $wasDefault = defaultRegistrar($creds) === $registrar;
+    foreach (REGISTRARS[$registrar]['fields'] as $field) {
+        unset($creds[$field['conf']]);
+    }
+    $left = configuredRegistrars($creds);
+    if (empty($left)) {
+        $creds = [];
+    } elseif ($wasDefault) {
+        $creds['REGISTRAR'] = $left[0];
+    }
+
+    if (!writeCredentials($username, $credsDir, $creds)) {
+        return ['success' => false, 'message' => 'Error: Could not write credentials file.'];
+    }
+    $message = REGISTRARS[$registrar]['short'] . ' credentials removed.';
+    if (!empty($left) && $wasDefault) {
+        $message .= ' Your default registrar is now ' . registrarLabel($left[0]) . '.';
+    }
+    return ['success' => true, 'message' => $message];
+}
+
+/** Returns ['success' => bool, 'message' => string] */
+function setDefaultRegistrar($username, $credsDir, $registrar) {
+    $creds = readCredentials($username, $credsDir);
+    if (!registrarConfigured($creds, $registrar)) {
+        return ['success' => false, 'message' => 'Error: Set up the credentials of that registrar first.'];
+    }
+    $creds['REGISTRAR'] = $registrar;
+    if (!writeCredentials($username, $credsDir, $creds)) {
+        return ['success' => false, 'message' => 'Error: Could not write credentials file.'];
+    }
+    return ['success' => true, 'message' => registrarLabel($registrar) . ' is now your default registrar.'];
+}
+
+// Returns true if a credentials file exists for the given username
+function credentialsExist($username, $credsDir) {
+    return file_exists($credsDir . '/' . basename($username) . '.conf');
+}
+
+/*
+ * Domains, the registrar chosen per domain, and the sync queue.
+ *   data/domain_registrars.txt  domain|registrar|set_by|date   set_by: a user, 'auto' (found by the sync script after
+ *                               "not found" at the default) or 'lookup' (a registrar search)
+ *   data/sync_queue.txt         domain|action|requested_by|time   action: sync or lookup; run by root's cron job
+ *                               (sync/process-queue.sh), as the pages cannot read the DNSSEC keys
+ */
+const PLUGIN_DATA_DIR = '/usr/local/directadmin/plugins/da_dnssec_sync_manager/data';
+
+/** Every DirectAdmin user: name => ['usertype' => ..., 'creator' => ...], sorted by name. */
+function daUsers() {
+    $users = [];
+    foreach (glob(DA_USERS_DIR . '/*/user.conf') ?: [] as $conf) {
+        $u = ['usertype' => '', 'creator' => ''];
+        foreach (@file($conf, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+            foreach (['usertype', 'creator'] as $key) {
+                if (strpos($line, $key . '=') === 0) {
+                    $u[$key] = substr($line, strlen($key) + 1);
+                }
+            }
+        }
+        $users[basename(dirname($conf))] = $u;
+    }
+    ksort($users);
+    return $users;
+}
+
+/**
+ * Whose credentials the sync script uses for the domains of $owner: a reseller's or admin's own domains its own, when
+ * it has them; any other domain those of the reseller (or admin) that created the owner. $u: the owner's daUsers() entry.
+ */
+function credentialsHolder($owner, $u, $credsDir) {
+    if (in_array($u['usertype'] ?? '', ['reseller', 'admin'], true) && credentialsExist($owner, $credsDir)) {
+        return $owner;
+    }
+    return $u['creator'] ?? '';
+}
+
+/**
+ * The domains and domain pointers on the server, or with $reseller those of the reseller's own account and of the users
+ * it created: domain => ['domain', 'owner', 'holder' (credentialsHolder), 'pointer_of' ('' for a domain)].
+ */
+function listDomains($credsDir, $reseller = null) {
+    $users = daUsers();
+    $rows  = [];
+    foreach ($users as $name => $u) {
+        if ($reseller !== null && $name !== $reseller && $u['creator'] !== $reseller) {
+            continue;
+        }
+        $holder = credentialsHolder($name, $u, $credsDir);
+        $list   = DA_USERS_DIR . '/' . $name . '/domains.list';
+        foreach (is_readable($list) ? file($list, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $domain) {
+            $domain = strtolower(trim($domain));
+            if ($domain === '') continue;
+            $rows[$domain] = ['domain' => $domain, 'owner' => $name, 'holder' => $holder, 'pointer_of' => ''];
+            $pointers = DA_USERS_DIR . '/' . $name . '/domains/' . $domain . '.pointers';
+            foreach (is_readable($pointers) ? file($pointers, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $line) {
+                $pointer = strtolower(trim(explode('=', $line, 2)[0]));
+                if ($pointer !== '' && !isset($rows[$pointer])) {
+                    $rows[$pointer] = ['domain' => $pointer, 'owner' => $name, 'holder' => $holder, 'pointer_of' => $domain];
+                }
+            }
+        }
+    }
+    ksort($rows);
+    return $rows;
+}
+
+/** Normalises a submitted domain name; '' when it is not one. */
+function cleanDomain($domain) {
+    $domain = strtolower(trim((string) $domain));
+    return preg_match('/^[a-z0-9](?:[a-z0-9.\-]*[a-z0-9])?$/', $domain) && strpos($domain, '.') !== false ? $domain : '';
+}
+
+/** domain => ['registrar', 'set_by', 'date'] from data/domain_registrars.txt. */
+function readDomainRegistrars($dataDir = PLUGIN_DATA_DIR) {
+    $file   = $dataDir . '/domain_registrars.txt';
     $result = [];
-    foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
-        if (preg_match("/^(\w+)='(.*)'$/", $line, $m)) {
-            $result[$m[1]] = str_replace("'\\''", "'", $m[2]);   // saveCredentials() writes ' as '\''
+    foreach (is_readable($file) ? file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $line) {
+        $p = explode('|', $line);
+        if (count($p) >= 2 && $p[0] !== '' && $p[1] !== '') {
+            $result[$p[0]] = ['registrar' => $p[1], 'set_by' => $p[2] ?? '', 'date' => $p[3] ?? ''];
         }
     }
     return $result;
 }
 
-// Returns ['success' => bool, 'message' => string]
-function deleteCredentials($username, $credsDir) {
-    $file = $credsDir . '/' . $username . '.conf';
-
-    if (!file_exists($file)) {
-        return ['success' => false, 'message' => 'Error: No credentials file found.'];
+/** Sets (or with $registrar '' clears) the registrar of one domain, under the lock the sync script takes too. */
+function setDomainRegistrar($domain, $registrar, $setBy, $dataDir = PLUGIN_DATA_DIR) {
+    $file = $dataDir . '/domain_registrars.txt';
+    $new  = !file_exists($file);
+    $fh   = @fopen($file, 'c+');
+    if (!$fh) {
+        return false;
     }
-
-    if (!unlink($file)) {
-        return ['success' => false, 'message' => 'Error: Could not delete credentials file.'];
+    flock($fh, LOCK_EX);
+    $lines = [];
+    foreach (explode("\n", stream_get_contents($fh)) as $line) {
+        if ($line !== '' && explode('|', $line, 2)[0] !== $domain) {
+            $lines[] = $line;
+        }
     }
-
-    return ['success' => true, 'message' => 'Credentials removed.'];
+    if ($registrar !== '') {
+        $lines[] = $domain . '|' . $registrar . '|' . $setBy . '|' . date('Y-m-d');
+    }
+    ftruncate($fh, 0);
+    rewind($fh);
+    fwrite($fh, empty($lines) ? '' : implode("\n", $lines) . "\n");
+    fflush($fh);
+    flock($fh, LOCK_UN);
+    fclose($fh);
+    if ($new) {
+        chmod($file, 0644);
+    }
+    return true;
 }
 
-// Returns true if a credentials file exists for the given username
-function credentialsExist($username, $credsDir) {
-    return file_exists($credsDir . '/' . $username . '.conf');
+/** Queues a sync or registrar search for root's cron job. */
+function enqueueSync($domain, $action, $requestedBy, $dataDir = PLUGIN_DATA_DIR) {
+    if (!in_array($action, ['sync', 'lookup'], true)) {
+        return false;
+    }
+    $file = $dataDir . '/sync_queue.txt';
+    $new  = !file_exists($file);
+    $ok   = file_put_contents($file, $domain . '|' . $action . '|' . $requestedBy . '|' . time() . "\n", FILE_APPEND | LOCK_EX) !== false;
+    if ($ok && $new) {
+        chmod($file, 0644);
+    }
+    return $ok;
+}
+
+/** What is waiting in the queue: domain => ['action' (lookup wins over sync), 'time' (earliest)]. */
+function queuedSyncs($dataDir = PLUGIN_DATA_DIR) {
+    $file   = $dataDir . '/sync_queue.txt';
+    $result = [];
+    foreach (is_readable($file) ? file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $line) {
+        $p = explode('|', $line);
+        if (count($p) < 2) continue;
+        $time = (int) ($p[3] ?? 0);
+        if (!isset($result[$p[0]])) {
+            $result[$p[0]] = ['action' => $p[1], 'time' => $time];
+        } else {
+            if ($p[1] === 'lookup') $result[$p[0]]['action'] = 'lookup';
+            $result[$p[0]]['time'] = min($result[$p[0]]['time'], $time);
+        }
+    }
+    return $result;
+}
+
+/** The last sync result of a domain (the sync script's data/sync/<domain>.json), or []. */
+function readSyncStatus($domain, $dataDir = PLUGIN_DATA_DIR) {
+    $file = $dataDir . '/sync/' . $domain . '.json';
+    $json = is_readable($file) ? json_decode(file_get_contents($file), true) : null;
+    return is_array($json) ? $json : [];
+}
+
+/** A badge for a sync status (ok, excluded, pending, error). */
+function syncStatusBadge($status) {
+    switch ($status) {
+        case 'ok':       return evoBadge('success', 'OK');
+        case 'excluded': return evoBadge('warning', 'Excluded');
+        case 'pending':  return evoBadge('neutral', 'Pending');
+        default:         return evoBadge('error', 'Error');
+    }
 }
 
 /*
@@ -470,6 +727,7 @@ const EVO_UI = [
     'button'         => 'tw-button -tw-button-solid -tw-button-primary -tw-button-sm rounded-md w-fit whitespace-nowrap',
     'button-danger'  => 'tw-button -tw-button-solid -tw-button-danger -tw-button-sm rounded-md w-fit whitespace-nowrap',
     'button-addon'   => 'tw-button -tw-button-outline -tw-button-neutral -tw-button-sm',
+    'row-button'     => 'tw-button -tw-button-outline -tw-button-primary -tw-button-xs rounded-md w-fit whitespace-nowrap',
     'row-button-del' => 'tw-button -tw-button-outline -tw-button-danger -tw-button-xs rounded-md w-fit',
     'notice'         => 'flex min-h-16 w-full items-center gap-4 rounded-md px-4 py-2 text-sm font-medium leading-relaxed ring-1',
     'notice-error'   => 'bg-danger-100/50 text-danger-700 ring-danger dark:bg-danger-900/25 dark:text-danger-200',
@@ -521,7 +779,7 @@ function evoBadge($type, $text) {
  */
 function evoPageStart($level, $active, $flash = '', $flashOk = false) {
     $base = $level === 'admin' ? '/CMD_PLUGINS_ADMIN/da_dnssec_sync_manager' : '/CMD_PLUGINS_RESELLER/da_dnssec_sync_manager';
-    $tabs = ['' => 'Domain Exceptions', 'tld_exceptions.html' => 'TLD Exceptions', 'credentials.html' => 'Credentials'];
+    $tabs = ['' => 'Domain Exceptions', 'domains.html' => 'Domains', 'tld_exceptions.html' => 'TLD Exceptions', 'credentials.html' => 'Credentials'];
     if ($level === 'admin') {
         $tabs += ['status.html' => 'Status', 'logs.html' => 'Logs'];
     }
@@ -544,24 +802,49 @@ function evoPageEnd() {
 }
 
 /**
- * The registrar picker and each registrar's credential inputs for the Credentials page form, with the script that
- * shows only the chosen registrar's inputs. $currentCreds: the stored credentials (readCredentials()), shown in the inputs.
+ * The Credentials page's forms for the logged-in user: the default registrar, and per registrar its credential inputs
+ * with Save and Remove. $level: admin or reseller.
  */
-function evoRegistrarFields($currentReg, $currentCreds) {
-    echo '<div class="mb-4"><label for="registrar" class="evo-label">Registrar</label>'
-        . '<select id="registrar" name="registrar" class="w-full" onchange="toggleRegistrarFields(this.value)">';
-    foreach (REGISTRARS as $id => $def) {
-        echo '<option value="' . htmlspecialchars($id) . '"' . ($id === $currentReg ? ' selected' : '') . '>'
-            . htmlspecialchars($def['name']) . '</option>';
+function evoCredentialsForms($level, $username, $credsDir) {
+    $action     = ($level === 'admin' ? '/CMD_PLUGINS_ADMIN' : '/CMD_PLUGINS_RESELLER') . '/da_dnssec_sync_manager/credentials_save.html';
+    $creds      = readCredentials($username, $credsDir);
+    $configured = configuredRegistrars($creds);
+    $default    = defaultRegistrar($creds);
+
+    if (empty($configured)) {
+        evoNotice('info', 'No registrar is set up yet. Enter the API credentials of at least one registrar below; the first one becomes your default registrar.');
+    } else {
+        echo '<fieldset class="' . ui('box') . ' max-w-2xl"><legend class="' . ui('legend') . '">Default registrar</legend>';
+        echo '<p class="' . ui('muted') . ' mb-3">Domains are synced at the default registrar, unless another registrar is chosen for them on the Domains tab.'
+            . ' When the default registrar does not have a domain, the sync looks it up at your other registrars and remembers where it is.</p>';
+        if (count($configured) > 1) {
+            echo '<form method="post" action="' . $action . '" class="flex flex-wrap items-center gap-2">'
+                . '<input type="hidden" name="action" value="default">'
+                . '<select name="registrar" aria-label="Default registrar">';
+            foreach ($configured as $id) {
+                echo '<option value="' . htmlspecialchars($id) . '"' . ($id === $default ? ' selected' : '') . '>'
+                    . htmlspecialchars(REGISTRARS[$id]['name']) . '</option>';
+            }
+            echo '</select><button type="submit" class="' . ui('button') . '">Save</button></form>';
+        } else {
+            echo '<p class="m-0">' . evoBadge('success', REGISTRARS[$default]['name']) . '</p>';
+        }
+        echo '</fieldset>';
     }
-    echo '</select></div>';
 
     foreach (REGISTRARS as $id => $def) {
-        echo '<div id="fields-' . htmlspecialchars($id) . '" data-registrar-fields="' . htmlspecialchars($id) . '">';
+        $isSet   = in_array($id, $configured, true);
+        $idSafe  = htmlspecialchars($id);
+        echo '<fieldset class="' . ui('box') . ' max-w-2xl"><legend class="' . ui('legend') . '">' . htmlspecialchars($def['name']) . '</legend>';
+        echo '<div class="mb-3 flex flex-wrap gap-2">'
+            . ($isSet ? evoBadge('success', 'Configured') : evoBadge('neutral', 'Not configured'))
+            . ($id === $default ? evoBadge('neutral', 'Default') : '') . '</div>';
+        echo '<form method="post" action="' . $action . '">'
+            . '<input type="hidden" name="action" value="save"><input type="hidden" name="registrar" value="' . $idSafe . '">';
         foreach ($def['fields'] as $name => $field) {
             $n     = htmlspecialchars($name);
             $input = '<input type="' . ($field['secret'] ? 'password' : 'text') . '" id="' . $n . '" name="' . $n . '" class="w-full"'
-                . ' value="' . htmlspecialchars($currentCreds[$field['conf']] ?? '') . '"'
+                . ' value="' . htmlspecialchars($creds[$field['conf']] ?? '') . '"'
                 . ' placeholder="' . htmlspecialchars($field['placeholder']) . '"'
                 . ' autocomplete="' . ($field['secret'] ? 'new-password' : 'off') . '">';
             echo '<div class="mb-4"><label for="' . $n . '" class="evo-label">' . htmlspecialchars($field['label']) . '</label>';
@@ -574,15 +857,20 @@ function evoRegistrarFields($currentReg, $currentCreds) {
             }
             echo '</div>';
         }
-        echo '</div>';
+        echo '<div class="flex flex-wrap items-center gap-2"><button type="submit" class="' . ui('button') . '">Save</button>';
+        if ($isSet) {
+            // The Remove button belongs to its own form, below (forms cannot be nested).
+            echo '<button type="submit" form="remove-' . $idSafe . '" class="' . ui('button-danger') . '">Remove</button>';
+        }
+        echo '</div></form>';
+        if ($isSet) {
+            echo '<form id="remove-' . $idSafe . '" method="post" action="' . $action . '" class="hidden">'
+                . '<input type="hidden" name="action" value="delete"><input type="hidden" name="registrar" value="' . $idSafe . '"></form>';
+        }
+        echo '</fieldset>';
     }
     ?>
 <script>
-function toggleRegistrarFields(registrar) {
-    document.querySelectorAll('[data-registrar-fields]').forEach(function (el) {
-        el.style.display = el.getAttribute('data-registrar-fields') === registrar ? '' : 'none';
-    });
-}
 function toggleVisibility(btn, fieldId) {
     var input = document.getElementById(fieldId);
     var show  = input.type === 'password';
@@ -590,7 +878,6 @@ function toggleVisibility(btn, fieldId) {
     btn.querySelector('.eye-show').style.display = show ? 'none' : '';
     btn.querySelector('.eye-hide').style.display = show ? ''     : 'none';
 }
-toggleRegistrarFields(document.getElementById('registrar').value);
 </script>
     <?php
 }

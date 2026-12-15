@@ -1,0 +1,9 @@
+#!/usr/local/bin/php
+<?php
+require_once(__DIR__ . '/../exec/domains.php');
+convertEnvToPost();
+
+$result = handleDomainAction('reseller', getenv('USERNAME'), $_POST);
+$url    = flashRedirectUrl(domainsBase('reseller') . '/domains.html', $result);
+?>
+<meta http-equiv="refresh" content="0;url=<?= htmlspecialchars($url) ?>">

@@ -25,7 +25,7 @@ $statusOrder = ['error' => 0, 'pending' => 1, 'excluded' => 2, 'ok' => 3];
 
 <?php evoPageStart('admin', 'status.html'); ?>
 
-    <p class="<?= ui('muted') ?>">Last known sync result per domain. Updated by the sync script after each run.</p>
+    <p class="<?= ui('muted') ?>">Last known sync result per domain. Updated by the sync script after each run. To sync a domain or change its registrar, use the Domains tab.</p>
 
     <?php if (empty($entries)): ?>
     <p class="<?= ui('muted') ?>">No sync status data yet. Status files are created after the first sync run per domain.</p>
@@ -37,6 +37,7 @@ $statusOrder = ['error' => 0, 'pending' => 1, 'excluded' => 2, 'ok' => 3];
                 <th scope="col">Domain</th>
                 <th scope="col">Owner</th>
                 <th scope="col">Reseller</th>
+                <th scope="col">Registrar</th>
                 <th scope="col">Last sync</th>
                 <th scope="col">Status</th>
                 <th scope="col" data-nosort>Message</th>
@@ -51,17 +52,14 @@ $statusOrder = ['error' => 0, 'pending' => 1, 'excluded' => 2, 'ok' => 3];
             $message   = htmlspecialchars($e['message']   ?? '');
             $status    = $e['status'] ?? '';
             $statusKey = $statusOrder[$status] ?? 9;
-            switch ($status) {
-                case 'ok':       $badge = evoBadge('success', 'OK');       break;
-                case 'excluded': $badge = evoBadge('warning', 'Excluded'); break;
-                case 'pending':  $badge = evoBadge('neutral', 'Pending');  break;
-                default:         $badge = evoBadge('error', 'Error');     break;
-            }
+            $badge     = syncStatusBadge($status);
+            $registrar = ($e['registrar'] ?? '') !== '' ? htmlspecialchars(registrarLabel($e['registrar'])) : '';
         ?>
             <tr>
                 <td><?= $domain ?></td>
                 <td><?= $owner ?></td>
                 <td><?= $reseller ?></td>
+                <td><?= $registrar ?></td>
                 <td class="whitespace-nowrap" data-sort="<?= htmlspecialchars($lastSync) ?>" title="<?= htmlspecialchars($lastSync) ?>"><?= htmlspecialchars(formatSyncTime($lastSync)) ?></td>
                 <td data-sort="<?= $statusKey ?>"><?= $badge ?></td>
                 <td class="<?= ui('hint') ?>"><?= $message ?></td>
