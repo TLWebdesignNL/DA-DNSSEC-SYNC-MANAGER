@@ -117,6 +117,27 @@ html.evo-standalone nav a, html.evo-standalone .tw-button { margin-right: 12px; 
     setTimeout(show, 2000);
 })();
 
+/* The scroll position: a page that comes back within a minute of being left (a form on it, which reloads it through
+   its save page, or a page that refreshes itself) opens where it was. The page scrolls inside the panel's frame. */
+(function () {
+    var key = 'da_dnssec_sync_manager:scroll:' + location.pathname.replace(/\/(index\.html)?$/, ''), y = 0;
+    try {
+        var saved = JSON.parse(sessionStorage.getItem(key) || 'null');
+        sessionStorage.removeItem(key);
+        if (saved && Date.now() - saved.t < 60000) { y = saved.y; }
+    } catch (e) { /* no storage */ }
+    window.addEventListener('pagehide', function () {
+        try { sessionStorage.setItem(key, JSON.stringify({ y: window.scrollY, t: Date.now() })); } catch (e) { /* no storage */ }
+    });
+    if (y > 0) {
+        // Once the layout is final: the panel's stylesheets are in by the load event (they are added before it)
+        window.addEventListener('load', function () {
+            window.scrollTo(0, y);
+            requestAnimationFrame(function () { if (window.scrollY < y - 1) { window.scrollTo(0, y); } });
+        });
+    }
+})();
+
 /* Sortable tables: <table data-evo-sort>, <th data-nosort>, <th data-sort-default>, per-cell value in data-sort.
    Uses the skin's own sort markers (th[data-sortable], data-sorted, data-sort-order). */
 document.addEventListener('DOMContentLoaded', function () {

@@ -98,7 +98,7 @@ The pages use DirectAdmin's own Evolution style: `exec/base.php` loads the panel
 
 ## Admin panel
 
-The plugin opens on the tab you last used (remembered per browser); the panel menu's link to the plugin goes there.
+The plugin opens on the tab you last used (remembered per browser); the panel menu's link to the plugin goes there. After an action (a save, a button on the Domains tab) or a refresh of its own, a page opens where it was scrolled to.
 
 ### Domain Exceptions
 Domains added here are skipped entirely by the sync script — no API call is made. Useful for domains that are intentionally not registered at the configured registrar.
