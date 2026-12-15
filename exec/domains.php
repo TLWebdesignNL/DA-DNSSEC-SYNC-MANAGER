@@ -58,7 +58,8 @@ function enableCandidates($level, $user, $state) {
 
 /**
  * Handles a form of the Domains tab: action set (registrar, '' for the default), sync, lookup, enable (turn DNSSEC on),
- * enable_all (for every domain it can be turned on for; for the admin optionally only those of reseller=NAME), auto
+ * enable_all (for every domain it can be turned on for; only those in domains=a,b when given, the ones the filters
+ * show; for the admin only those of reseller=NAME when given), auto
  * (DNSSEC for new domains of the logged-in user: auto=1 on, else off) or auto_users (admin: users=a,b and auto_a=1 for
  * each of them to turn on). Returns ['success' => bool, 'message' => string]
  */
@@ -114,9 +115,13 @@ function handleDomainAction($level, $user, $post) {
             return ['success' => false, 'message' => 'Error: DNSSEC is turned off in DirectAdmin.'];
         }
         $only       = $level === 'admin' ? (string) ($post['reseller'] ?? '') : '';
+        $listed     = array_filter(array_map('cleanDomain', explode(',', (string) ($post['domains'] ?? ''))));
         $candidates = enableCandidates($level, $user, $state);
         if ($only !== '') {
             $candidates = array_filter($candidates, function ($reseller) use ($only) { return $reseller === $only; });
+        }
+        if (!empty($listed)) {   // only the domains the filters showed
+            $candidates = array_intersect_key($candidates, array_flip($listed));
         }
         $domains = array_keys($candidates);
         if (empty($domains)) {
@@ -341,9 +346,9 @@ function evoDomainsPage($level, $user) {
     if (!empty($candidates)) {
         $n = count($candidates);
         echo '<form method="post" action="' . $action . '" class="m-0 ml-auto" id="enable-all-form" data-count="' . $n . '">'
-            . '<input type="hidden" name="action" value="enable_all"><input type="hidden" name="reseller" value="" id="enable-all-reseller">'
+            . '<input type="hidden" name="action" value="enable_all"><input type="hidden" name="domains" value="" id="enable-all-domains">'
             . '<button type="submit" class="' . ui('button') . '" id="enable-all-button"'
-            . ' title="Every domain listed here without DNSSEC that has registrar credentials and is not excluded">'
+            . ' title="Every domain the list shows (with its filters) without DNSSEC that has registrar credentials and is not excluded">'
             . 'Turn on DNSSEC for all ' . $n . ' domain' . ($n === 1 ? '' : 's') . ' without it</button></form>';
     }
     echo '</div>';
@@ -370,7 +375,7 @@ function evoDomainsPage($level, $user) {
 
         echo '<tr data-filter="' . htmlspecialchars(implode(' ', [$domain, $row['owner'], $holder, $effective !== '' ? registrarLabel($effective) : ''])) . '"'
             . ' data-dnssec="' . ($dnssec === 'signed' ? 'on' : ($dnssec === 'unknown' ? '' : 'off')) . '"'
-            . ' data-reseller="' . htmlspecialchars($row['reseller']) . '"' . (isset($candidates[$domain]) ? ' data-candidate' : '') . '>';
+            . ' data-domain="' . $d . '" data-reseller="' . htmlspecialchars($row['reseller']) . '"' . (isset($candidates[$domain]) ? ' data-candidate' : '') . '>';
 
         // Domain, owner, credentials holder
         echo '<td class="evo-break">' . $d
@@ -468,26 +473,25 @@ function evoDomainsPage($level, $user) {
     } catch (e) { /* no storage */ }
 
     function apply() {
-        var q = input.value.trim().toLowerCase(), s = select.value, rs = reseller ? reseller.value : '', shown = 0, todo = 0;
+        var q = input.value.trim().toLowerCase(), s = select.value, rs = reseller ? reseller.value : '', shown = 0, todo = [];
         rows.forEach(function (r) {
-            var mine = !reseller || rs === '' || r.getAttribute('data-reseller') === rs;
-            var on = mine && (q === '' || r.getAttribute('data-filter').toLowerCase().indexOf(q) !== -1)
+            var on = (rs === '' || r.getAttribute('data-reseller') === rs)
+                && (q === '' || r.getAttribute('data-filter').toLowerCase().indexOf(q) !== -1)
                 && (s === '' || r.getAttribute('data-dnssec') === s);
             r.style.display = on ? '' : 'none';
             if (on) shown++;
-            if (mine && r.hasAttribute('data-candidate')) todo++;
+            if (on && r.hasAttribute('data-candidate')) todo.push(r.getAttribute('data-domain'));
         });
-        count.textContent = (shown === rows.length ? rows.length : shown + ' of ' + rows.length) + ' domains';
-        // Turn on for all follows the reseller filter
+        var filtered = shown !== rows.length;
+        count.textContent = (filtered ? shown + ' of ' + rows.length : rows.length) + ' domains';
+        // Turn on for all: the domains the filters show
         if (form) {
-            var of = rs !== '' ? ' of ' + rs : '';
-            form.hidden = todo === 0;
-            document.getElementById('enable-all-reseller').value = rs;
-            document.getElementById('enable-all-button').textContent =
-                'Turn on DNSSEC for all ' + todo + ' domain' + (todo === 1 ? '' : 's') + of + ' without it';
+            var n = todo.length, what = n + ' ' + (filtered ? 'listed ' : '') + 'domain' + (n === 1 ? '' : 's');
+            form.hidden = n === 0;
+            document.getElementById('enable-all-domains').value = filtered ? todo.join(',') : '';
+            document.getElementById('enable-all-button').textContent = 'Turn on DNSSEC for ' + (n === 1 ? 'the ' : 'all ') + what + ' without it';
             form.onsubmit = function () {
-                return confirm('Turn on DNSSEC for ' + todo + ' domain' + (todo === 1 ? '' : 's') + of
-                    + '? DirectAdmin signs their zones and their keys are sent to the registrars.');
+                return confirm('Turn on DNSSEC for ' + what + '? DirectAdmin signs their zones and their keys are sent to the registrars.');
             };
         }
         try {

@@ -115,7 +115,7 @@ Every domain and domain pointer on the server, with the reseller whose credentia
 - **Sync now** — queues a sync.
 - **Find registrar** — asks every registrar with credentials (except OXXA) whether it has the domain; when exactly one does, the domain is set to that registrar and synced there.
 
-Above the list: **DNSSEC for new domains**, with a checkbox for your own account and one for each reseller (an account without registrar credentials cannot be turned on; a reseller can also change its own setting on its Domains tab), and **Turn on DNSSEC for all … domains without it**, which queues every domain the button can be used for — with a reseller chosen in the filter only that reseller's; they are done one after the other.
+Above the list: **DNSSEC for new domains**, with a checkbox for your own account and one for each reseller (an account without registrar credentials cannot be turned on; a reseller can also change its own setting on its Domains tab), and **Turn on DNSSEC for all … domains without it**, which queues every domain the button can be used for among the domains the list shows: with a filter in use (text, DNSSEC or reseller) only those; they are done one after the other.
 
 Queued requests run within a minute; the page refreshes by itself while any are waiting or running. A warning appears when requests have waited for more than five minutes (cron job missing or cron not running), and when DNSSEC is turned off in DirectAdmin.
 
