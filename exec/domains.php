@@ -33,7 +33,7 @@ function enableBlocker($dnssec, $configured, $excluded, $state) {
 
 /**
  * The domains of this tab that DNSSEC can be turned on for: no signed zone yet, registrar credentials set up, not
- * excluded, and not already queued to be turned on. domain => true.
+ * excluded, and not already queued to be turned on. domain => the reseller (or admin) account it falls under.
  */
 function enableCandidates($level, $user, $state) {
     $credsDir   = PLUGIN_DATA_DIR . '/credentials';
@@ -50,7 +50,7 @@ function enableCandidates($level, $user, $state) {
         $queued = $queue[$domain]['action'] ?? '';
         if (in_array($dnssec, ['off', 'keys'], true) && $queued !== 'enable' && $queued !== 'new'
             && enableBlocker($dnssec, $configured[$holder], isset($excluded[$domain]), $state) === '') {
-            $result[$domain] = true;
+            $result[$domain] = $row['reseller'];
         }
     }
     return $result;
@@ -58,8 +58,9 @@ function enableCandidates($level, $user, $state) {
 
 /**
  * Handles a form of the Domains tab: action set (registrar, '' for the default), sync, lookup, enable (turn DNSSEC on),
- * enable_all (for every domain it can be turned on for) or auto (DNSSEC for new domains: auto=1 on, else off).
- * Returns ['success' => bool, 'message' => string]
+ * enable_all (for every domain it can be turned on for; for the admin optionally only those of reseller=NAME), auto
+ * (DNSSEC for new domains of the logged-in user: auto=1 on, else off) or auto_users (admin: users=a,b and auto_a=1 for
+ * each of them to turn on). Returns ['success' => bool, 'message' => string]
  */
 function handleDomainAction($level, $user, $post) {
     $credsDir = PLUGIN_DATA_DIR . '/credentials';
@@ -78,12 +79,46 @@ function handleDomainAction($level, $user, $post) {
             : 'New domains no longer get DNSSEC automatically.'];
     }
 
+    if ($action === 'auto_users') {
+        if ($level !== 'admin') {
+            return ['success' => false, 'message' => 'Error: Only the admin can change this for other accounts.'];
+        }
+        $users = daUsers();
+        $on = $off = $refused = [];
+        foreach (array_unique(array_filter(explode(',', (string) ($post['users'] ?? '')))) as $name) {
+            if (!preg_match('/^[a-z0-9_-]+$/i', $name) || !in_array($users[$name]['usertype'] ?? '', ['reseller', 'admin'], true)) {
+                continue;
+            }
+            $want = ($post['auto_' . $name] ?? '') === '1';
+            if ($want && empty(configuredRegistrars(readCredentials($name, $credsDir)))) {
+                $refused[] = $name;
+                continue;
+            }
+            if (!setAutoDnssec($name, $want)) {
+                return ['success' => false, 'message' => 'Error: Could not save the setting.'];
+            }
+            $want ? $on[] = $name : $off[] = $name;
+        }
+        $message = empty($on) ? 'New domains no longer get DNSSEC automatically for any of these accounts.'
+            : 'DNSSEC is turned on for the new domains of: ' . implode(', ', $on) . '.';
+        if (!empty($refused)) {
+            return ['success' => false, 'message' => 'Error: ' . implode(', ', $refused) . ' ' . (count($refused) === 1 ? 'has' : 'have')
+                . ' no registrar credentials, so new domains cannot be synced. ' . $message];
+        }
+        return ['success' => true, 'message' => $message];
+    }
+
     if ($action === 'enable_all') {
         $state = readDnssecState();
         if ($state['enabled'] === false) {
             return ['success' => false, 'message' => 'Error: DNSSEC is turned off in DirectAdmin.'];
         }
-        $domains = array_keys(enableCandidates($level, $user, $state));
+        $only       = $level === 'admin' ? (string) ($post['reseller'] ?? '') : '';
+        $candidates = enableCandidates($level, $user, $state);
+        if ($only !== '') {
+            $candidates = array_filter($candidates, function ($reseller) use ($only) { return $reseller === $only; });
+        }
+        $domains = array_keys($candidates);
         if (empty($domains)) {
             return ['success' => false, 'message' => 'There are no domains to turn DNSSEC on for.'];
         }
@@ -181,6 +216,63 @@ function dnssecCell($dnssec, $queued, $retry) {
     return $html;
 }
 
+/** The explanation under DNSSEC for new domains. */
+function autoDnssecHint() {
+    return '<p class="' . ui('hint') . ' m-0">A new domain that does not use this server\'s nameservers yet, or that none of the registrars has yet'
+        . ' (just registered, or still being transferred), is tried again every 6 hours for 7 days; only then is anyone notified.'
+        . ' Domains whose DNS is elsewhere, or with a TLD exception for their registrar, are left as they are.</p>';
+}
+
+/** DNSSEC for new domains on a reseller's Domains tab: its own setting, for the domains that use its credentials. */
+function evoAutoDnssecOwn($action, $user, $credsDir) {
+    $configured = configuredRegistrars(readCredentials($user, $credsDir));
+    $on         = in_array($user, autoDnssecUsers(), true);
+    $locked     = empty($configured) && !$on;
+    echo '<fieldset class="' . ui('box') . ' max-w-2xl"><legend class="' . ui('legend') . '">DNSSEC for new domains</legend>'
+        . '<form method="post" action="' . $action . '" class="flex flex-col gap-3 m-0"><input type="hidden" name="action" value="auto">'
+        . '<label class="flex items-start gap-2"><input type="checkbox" name="auto" value="1"' . ($on ? ' checked' : '') . ($locked ? ' disabled' : '') . '>'
+        . '<span>Turn on DNSSEC for every new domain and domain pointer that uses my registrar credentials (mine and my users\'),'
+        . ' and send its keys to the registrar</span></label>'
+        . autoDnssecHint()
+        . (empty($configured) ? '<p class="' . ui('hint') . ' m-0">Set up a registrar on the Credentials tab first.</p>' : '')
+        . '<div><button type="submit" class="' . ui('button') . '"' . ($locked ? ' disabled' : '') . '>Save</button></div>'
+        . '</form></fieldset>';
+}
+
+/**
+ * DNSSEC for new domains on the admin's Domains tab: the setting of every account whose credentials new domains can
+ * use, the admin's own and each reseller's. A reseller can change its own on its Domains tab too.
+ */
+function evoAutoDnssecAdmin($action, $user, $credsDir) {
+    $auto     = autoDnssecUsers();
+    $accounts = [$user];
+    foreach (daUsers() as $name => $u) {
+        if ($name !== $user && in_array($u['usertype'], ['admin', 'reseller'], true)) {
+            $accounts[] = $name;
+        }
+    }
+    echo '<fieldset class="' . ui('box') . ' max-w-2xl"><legend class="' . ui('legend') . '">DNSSEC for new domains</legend>'
+        . '<form method="post" action="' . $action . '" class="flex flex-col gap-3 m-0"><input type="hidden" name="action" value="auto_users">'
+        . '<input type="hidden" name="users" value="' . htmlspecialchars(implode(',', $accounts)) . '">'
+        . '<p class="m-0">Turn on DNSSEC for every new domain and domain pointer that uses the registrar credentials of these accounts'
+        . ' (their own domains and their users\'), and send its keys to the registrar:</p>'
+        . '<div class="flex flex-col gap-2">';
+    foreach ($accounts as $name) {
+        $configured = configuredRegistrars(readCredentials($name, $credsDir));
+        $on         = in_array($name, $auto, true);
+        $locked     = empty($configured) && !$on;
+        $what       = empty($configured) ? 'no registrar credentials' : implode(', ', array_map('registrarLabel', $configured));
+        echo '<label class="flex items-start gap-2"><input type="checkbox" name="auto_' . htmlspecialchars($name) . '" value="1"'
+            . ($on ? ' checked' : '') . ($locked ? ' disabled' : '') . '><span>' . htmlspecialchars($name)
+            . ($name === $user ? ' (you)' : '') . ' <span class="' . ui('hint') . '">— ' . htmlspecialchars($what) . '</span></span></label>';
+    }
+    echo '</div>' . autoDnssecHint()
+        . '<p class="' . ui('hint') . ' m-0">An account without registrar credentials cannot be turned on: set them up on the Credentials tab'
+        . ' (yours) or have the reseller do so. A reseller can change its own setting on its Domains tab.</p>'
+        . '<div><button type="submit" class="' . ui('button') . '">Save</button></div>'
+        . '</form></fieldset>';
+}
+
 /** The Domains tab. $level: admin (every domain) or reseller (its own and its users' domains). */
 function evoDomainsPage($level, $user) {
     $credsDir = PLUGIN_DATA_DIR . '/credentials';
@@ -218,19 +310,11 @@ function evoDomainsPage($level, $user) {
             : 'DNSSEC is turned off on this server, so it cannot be turned on for domains. Ask the server administrator to turn it on.');
     }
 
-    // DNSSEC for new domains: the logged-in user's own setting, for the domains that use its credentials
-    $ownConfigured = configuredRegistrars(readCredentials($user, $credsDir));
-    $autoOn        = in_array($user, autoDnssecUsers(), true);
-    echo '<fieldset class="' . ui('box') . ' max-w-2xl"><legend class="' . ui('legend') . '">DNSSEC for new domains</legend>'
-        . '<form method="post" action="' . $action . '" class="flex flex-col gap-3 m-0"><input type="hidden" name="action" value="auto">'
-        . '<label class="flex items-start gap-2"><input type="checkbox" name="auto" value="1"' . ($autoOn ? ' checked' : '')
-        . (empty($ownConfigured) && !$autoOn ? ' disabled' : '') . '><span>Turn on DNSSEC for every new domain and domain pointer that uses my registrar credentials'
-        . ($level === 'admin' ? ' (my own and those of users I created)' : ' (mine and my users\')') . ', and send its keys to the registrar</span></label>'
-        . '<p class="' . ui('hint') . ' m-0">A new domain that none of your registrars has yet (just registered, or still being transferred) is tried again every 6 hours for 7 days;'
-        . ' only then are you notified. Domains with a TLD exception for their registrar are left as they are.</p>'
-        . (empty($ownConfigured) ? '<p class="' . ui('hint') . ' m-0">Set up a registrar on the Credentials tab first.</p>' : '')
-        . '<div><button type="submit" class="' . ui('button') . '"' . (empty($ownConfigured) && !$autoOn ? ' disabled' : '') . '>Save</button></div>'
-        . '</form></fieldset>';
+    if ($level === 'admin') {
+        evoAutoDnssecAdmin($action, $user, $credsDir);
+    } else {
+        evoAutoDnssecOwn($action, $user, $credsDir);
+    }
 
     if (empty($domains)) {
         echo '<p class="' . ui('muted') . '">No domains found.</p>';
@@ -242,13 +326,23 @@ function evoDomainsPage($level, $user) {
     echo '<div class="flex flex-wrap items-center gap-2"><input type="search" id="domain-filter" class="evo-grow max-w-md"'
         . ' placeholder="Filter domains" aria-label="Filter domains" autocomplete="off">'
         . '<select id="dnssec-filter" aria-label="Show domains"><option value="">All domains</option>'
-        . '<option value="on">DNSSEC on</option><option value="off">DNSSEC off</option></select>'
-        . '<span class="' . ui('hint') . '" id="domain-count">' . count($domains) . ' domains</span>';
+        . '<option value="on">DNSSEC on</option><option value="off">DNSSEC off</option></select>';
+    if ($level === 'admin') {
+        // The reseller (or admin) accounts the domains fall under, with their number of domains
+        $groups = array_count_values(array_column($domains, 'reseller'));
+        ksort($groups);
+        echo '<select id="reseller-filter" aria-label="Show the domains of"><option value="">All resellers</option>';
+        foreach ($groups as $name => $n) {
+            echo '<option value="' . htmlspecialchars($name) . '">' . htmlspecialchars($name === '' ? '(no reseller)' : $name) . ' (' . $n . ')</option>';
+        }
+        echo '</select>';
+    }
+    echo '<span class="' . ui('hint') . '" id="domain-count">' . count($domains) . ' domains</span>';
     if (!empty($candidates)) {
         $n = count($candidates);
-        echo '<form method="post" action="' . $action . '" class="m-0 ml-auto" onsubmit="return confirm(\'Turn on DNSSEC for '
-            . $n . ' domain' . ($n === 1 ? '' : 's') . '? DirectAdmin signs their zones and their keys are sent to the registrars.\')">'
-            . '<input type="hidden" name="action" value="enable_all"><button type="submit" class="' . ui('button') . '"'
+        echo '<form method="post" action="' . $action . '" class="m-0 ml-auto" id="enable-all-form" data-count="' . $n . '">'
+            . '<input type="hidden" name="action" value="enable_all"><input type="hidden" name="reseller" value="" id="enable-all-reseller">'
+            . '<button type="submit" class="' . ui('button') . '" id="enable-all-button"'
             . ' title="Every domain listed here without DNSSEC that has registrar credentials and is not excluded">'
             . 'Turn on DNSSEC for all ' . $n . ' domain' . ($n === 1 ? '' : 's') . ' without it</button></form>';
     }
@@ -275,7 +369,8 @@ function evoDomainsPage($level, $user) {
         $effective  = ($pref && in_array($pref['registrar'], $configured, true)) ? $pref['registrar'] : $default;
 
         echo '<tr data-filter="' . htmlspecialchars(implode(' ', [$domain, $row['owner'], $holder, $effective !== '' ? registrarLabel($effective) : ''])) . '"'
-            . ' data-dnssec="' . ($dnssec === 'signed' ? 'on' : ($dnssec === 'unknown' ? '' : 'off')) . '">';
+            . ' data-dnssec="' . ($dnssec === 'signed' ? 'on' : ($dnssec === 'unknown' ? '' : 'off')) . '"'
+            . ' data-reseller="' . htmlspecialchars($row['reseller']) . '"' . (isset($candidates[$domain]) ? ' data-candidate' : '') . '>';
 
         // Domain, owner, credentials holder
         echo '<td class="evo-break">' . $d
@@ -355,26 +450,58 @@ function evoDomainsPage($level, $user) {
     ?>
 <script>
 (function () {
-    var input  = document.getElementById('domain-filter');
-    var select = document.getElementById('dnssec-filter');
-    var count  = document.getElementById('domain-count');
-    var rows   = document.querySelectorAll('#domains-table tbody tr');
+    var input    = document.getElementById('domain-filter');
+    var select   = document.getElementById('dnssec-filter');
+    var reseller = document.getElementById('reseller-filter');
+    var count    = document.getElementById('domain-count');
+    var form     = document.getElementById('enable-all-form');
+    var rows     = document.querySelectorAll('#domains-table tbody tr');
+    var key      = 'da_dnssec_sync_manager:domains:<?= $level ?>';
+
+    // The filters stay as they were after a form on this page reloads it (for this browser tab).
+    try {
+        var saved = JSON.parse(sessionStorage.getItem(key) || '{}');
+        input.value = saved.q || '';
+        select.value = saved.dnssec || '';
+        if (reseller) { reseller.value = saved.reseller || ''; }
+        if (reseller && reseller.selectedIndex < 0) { reseller.value = ''; }
+    } catch (e) { /* no storage */ }
+
     function apply() {
-        var q = input.value.trim().toLowerCase(), s = select.value, shown = 0;
+        var q = input.value.trim().toLowerCase(), s = select.value, rs = reseller ? reseller.value : '', shown = 0, todo = 0;
         rows.forEach(function (r) {
-            var on = (q === '' || r.getAttribute('data-filter').toLowerCase().indexOf(q) !== -1)
+            var mine = !reseller || rs === '' || r.getAttribute('data-reseller') === rs;
+            var on = mine && (q === '' || r.getAttribute('data-filter').toLowerCase().indexOf(q) !== -1)
                 && (s === '' || r.getAttribute('data-dnssec') === s);
             r.style.display = on ? '' : 'none';
             if (on) shown++;
+            if (mine && r.hasAttribute('data-candidate')) todo++;
         });
-        count.textContent = (q === '' && s === '' ? rows.length : shown + ' of ' + rows.length) + ' domains';
+        count.textContent = (shown === rows.length ? rows.length : shown + ' of ' + rows.length) + ' domains';
+        // Turn on for all follows the reseller filter
+        if (form) {
+            var of = rs !== '' ? ' of ' + rs : '';
+            form.hidden = todo === 0;
+            document.getElementById('enable-all-reseller').value = rs;
+            document.getElementById('enable-all-button').textContent =
+                'Turn on DNSSEC for all ' + todo + ' domain' + (todo === 1 ? '' : 's') + of + ' without it';
+            form.onsubmit = function () {
+                return confirm('Turn on DNSSEC for ' + todo + ' domain' + (todo === 1 ? '' : 's') + of
+                    + '? DirectAdmin signs their zones and their keys are sent to the registrars.');
+            };
+        }
+        try {
+            sessionStorage.setItem(key, JSON.stringify({ q: input.value, dnssec: s, reseller: rs }));
+        } catch (e) { /* no storage */ }
     }
     input.addEventListener('input', apply);
     select.addEventListener('change', apply);
+    if (reseller) { reseller.addEventListener('change', apply); }
+    apply();
     <?php if (!empty($queue)): ?>
-    // Something is queued or running: look again in a while, unless the filters are in use.
+    // Something is queued or running: look again in a while (the filters stay), unless someone is typing in the filter.
     setTimeout(function () {
-        if (input.value === '' && select.value === '' && document.activeElement !== input) { location.replace(location.pathname); }
+        if (document.activeElement !== input) { location.replace(location.pathname); }
     }, 20000);
     <?php endif; ?>
 })();

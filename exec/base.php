@@ -29,10 +29,14 @@ html.evo-loading body { visibility: hidden; }
 .evo-page a:not(.tw-button) { color: rgb(var(--ui-primary-700)); text-decoration: none; }
 .evo-page a:not(.tw-button):hover { text-decoration: underline; }
 :root[data-mode=dark] .evo-page a:not(.tw-button) { color: rgb(var(--ui-primary-400)); }
+/* The skin sets appearance: none on every checkbox and radio button and draws the tick with its own component, so a
+   plain one would stay an empty box when checked: use the browser's own, in the theme colour. */
 .evo-page input[type=checkbox], .evo-page input[type=radio] {
-    width: 1.6rem; height: 1.6rem; padding: 0; line-height: normal; margin: .2rem 0 0; flex-shrink: 0;
+    -webkit-appearance: auto !important; -moz-appearance: auto !important; appearance: auto !important;
+    width: 1.6rem; height: 1.6rem; padding: 0; line-height: normal; margin: .2rem 0 0; flex-shrink: 0; cursor: pointer;
     accent-color: rgb(var(--ui-primary-600));
 }
+.evo-page input[type=checkbox]:disabled, .evo-page input[type=radio]:disabled { cursor: not-allowed; }
 .evo-label { display: block; margin-bottom: .4rem; }
 .evo-page :is(input[type=text], input[type=password], input[type=search], input[type=date], select) { max-width: 100%; }
 .evo-grow { flex: 1 1 16rem; min-width: 0; }

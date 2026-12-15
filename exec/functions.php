@@ -586,7 +586,8 @@ function credentialsHolder($owner, $u, $credsDir) {
 
 /**
  * The domains and domain pointers on the server, or with $reseller those of the reseller's own account and of the users
- * it created: domain => ['domain', 'owner', 'holder' (credentialsHolder), 'pointer_of' ('' for a domain)].
+ * it created: domain => ['domain', 'owner', 'holder' (credentialsHolder), 'reseller' (the reseller or admin account the
+ * domain falls under: the owner itself for a reseller or admin, else its creator), 'pointer_of' ('' for a domain)].
  */
 function listDomains($credsDir, $reseller = null) {
     $users = daUsers();
@@ -596,16 +597,17 @@ function listDomains($credsDir, $reseller = null) {
             continue;
         }
         $holder = credentialsHolder($name, $u, $credsDir);
+        $group  = in_array($u['usertype'], ['reseller', 'admin'], true) ? $name : $u['creator'];
         $list   = DA_USERS_DIR . '/' . $name . '/domains.list';
         foreach (is_readable($list) ? file($list, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $domain) {
             $domain = strtolower(trim($domain));
             if ($domain === '') continue;
-            $rows[$domain] = ['domain' => $domain, 'owner' => $name, 'holder' => $holder, 'pointer_of' => ''];
+            $rows[$domain] = ['domain' => $domain, 'owner' => $name, 'holder' => $holder, 'reseller' => $group, 'pointer_of' => ''];
             $pointers = DA_USERS_DIR . '/' . $name . '/domains/' . $domain . '.pointers';
             foreach (is_readable($pointers) ? file($pointers, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $line) {
                 $pointer = strtolower(trim(explode('=', $line, 2)[0]));
                 if ($pointer !== '' && !isset($rows[$pointer])) {
-                    $rows[$pointer] = ['domain' => $pointer, 'owner' => $name, 'holder' => $holder, 'pointer_of' => $domain];
+                    $rows[$pointer] = ['domain' => $pointer, 'owner' => $name, 'holder' => $holder, 'reseller' => $group, 'pointer_of' => $domain];
                 }
             }
         }
@@ -902,13 +904,25 @@ function evoPageStart($level, $active, $flash = '', $flashOk = false) {
     if ($level === 'admin') {
         $tabs += ['status.html' => 'Status', 'logs.html' => 'Logs'];
     }
+    // The tab last opened (in this browser): opening the plugin from the panel's menu (its bare URL, no query string)
+    // goes back to it. The Domain Exceptions tab itself links to index.html, so it can still be chosen.
+    $here = isset($tabs[$active]) && $active !== '' ? $active : 'index.html';
+    echo '<script>(function () {'
+        . ' var key = ' . json_encode('da_dnssec_sync_manager:tab:' . $level) . ', here = ' . json_encode($here) . ';'
+        . ' try {'
+        . '  var last = localStorage.getItem(key);'
+        . '  if (/\/da_dnssec_sync_manager\/?$/.test(location.pathname) && location.search === "" && last && last !== here'
+        . '   && /^[a-z_]+\.html$/.test(last)) { location.replace(' . json_encode($base . '/') . ' + last); return; }'
+        . '  localStorage.setItem(key, here);'
+        . ' } catch (e) { /* no storage */ }'
+        . '})();</script>';
     echo '<div class="evo-page"><div class="flex flex-col gap-2 pb-4"><div class="' . ui('title-bar') . '">'
         . '<h2 class="' . ui('title') . '">DNSSEC Sync Manager</h2></div></div><div class="' . ui('stack') . '">';
     echo '<nav class="' . ui('tabs') . '">';
     foreach ($tabs as $page => $label) {
         $on = $page === $active;
         echo '<a class="' . ui($on ? 'tab-active' : 'tab') . '"' . ($on ? ' aria-current="page"' : '')
-            . ' href="' . $base . ($page !== '' ? '/' . $page : '') . '">' . htmlspecialchars($label) . '</a>';
+            . ' href="' . $base . '/' . ($page !== '' ? $page : 'index.html') . '">' . htmlspecialchars($label) . '</a>';
     }
     echo '</nav>';
     if ($flash !== '') {

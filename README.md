@@ -24,7 +24,7 @@ Each reseller sets up their own registrars and credentials through the plugin UI
 
 **Turning DNSSEC on.** The Domains tab shows per domain whether DNSSEC is on. **Turn on DNSSEC** (per domain, or for all domains without it at once) has DirectAdmin generate the keys and sign the zone, exactly as the Generate Keys and Sign buttons under DNS Administration do: through DirectAdmin's API (`CMD_API_DNS_ADMIN`, as the admin, with a short-lived login key from `da api-url`), so DirectAdmin also points `named.conf` at the signed zone. The plugin then has DirectAdmin reload named and waits until every nameserver of the domain serves the signed zone: named here (`rndc zonestatus`) and each server in the domain's NS records (same SOA serial and DNSKEY records, checked with `dig`; on a Multi-Server Setup DirectAdmin sends the signed zone to the other servers within about a minute). Only then are the keys sent to the registrar, as a DS record for keys that a nameserver does not serve would make the domain fail for validating resolvers. Before signing, the plugin checks that the domain's nameservers serve this server's zone at all: a domain whose DNS is elsewhere (Cloudflare, say) keeps DNSSEC off. **Sync now** and **Find registrar** make the same check before they send keys. From then on DirectAdmin keeps the zone signed (it re-signs on every change and monthly). Requests from the Domains tab send no notifications: the tab shows the result.
 
-**DNSSEC for new domains.** A reseller (or the admin) can turn on *DNSSEC for new domains* on the Domains tab: every new domain and domain pointer that uses its registrar credentials then gets DNSSEC within a minute of being created, and its keys go to the registrar. The plugin installs hooks for this in DirectAdmin's hook folders (`user_create_post`, `domain_create_post`, `domain_pointer_create_post`); they only queue the domain. A new domain that does not use this server's nameservers yet, or that none of the registrars has yet (just registered, or still being transferred), is tried again every 6 hours for 7 days; only then does the usual "not found" notification go out. Domains whose DNS is not on this server, or with a TLD exception for their registrar, are left as they are.
+**DNSSEC for new domains.** A reseller (or the admin) can turn on *DNSSEC for new domains* on the Domains tab, and the admin can turn it on for any reseller there: every new domain and domain pointer that uses its registrar credentials then gets DNSSEC within a minute of being created, and its keys go to the registrar. The plugin installs hooks for this in DirectAdmin's hook folders (`user_create_post`, `domain_create_post`, `domain_pointer_create_post`); they only queue the domain. A new domain that does not use this server's nameservers yet, or that none of the registrars has yet (just registered, or still being transferred), is tried again every 6 hours for 7 days; only then does the usual "not found" notification go out. Domains whose DNS is not on this server, or with a TLD exception for their registrar, are left as they are.
 
 When the plugin is deactivated in the Plugin Manager, the hook still runs but the sync script stops at once: nothing is synced until the plugin is activated again.
 
@@ -98,6 +98,8 @@ The pages use DirectAdmin's own Evolution style: `exec/base.php` loads the panel
 
 ## Admin panel
 
+The plugin opens on the tab you last used (remembered per browser); the panel menu's link to the plugin goes there.
+
 ### Domain Exceptions
 Domains added here are skipped entirely by the sync script — no API call is made. Useful for domains that are intentionally not registered at the configured registrar.
 
@@ -107,13 +109,13 @@ Each entry supports:
 
 ### Domains
 Every domain and domain pointer on the server, with the reseller whose credentials it uses, whether DNSSEC is on, its registrar and its last sync result. Per domain:
-- **DNSSEC** — *On* (signed zone), *Not signed* (keys, but the zone is not signed), *Off*, or what is happening (*Turn on queued*, *Turning on…*, a new domain that is tried again). Filter the list on it with the *All domains* menu.
+- **DNSSEC** — *On* (signed zone), *Not signed* (keys, but the zone is not signed), *Off*, or what is happening (*Turn on queued*, *Turning on…*, a new domain that is tried again). Filter the list on it with the *All domains* menu, and on reseller with the *All resellers* menu (the reseller account a domain falls under, or the admin's). The filters stay set when the page reloads after an action.
 - **Registrar** — *Default* (the reseller's default registrar) or one of the registrars that reseller has credentials for. Changing it queues a sync at the new registrar (once DNSSEC is on).
 - **Turn on DNSSEC** (while DNSSEC is off) — DirectAdmin generates the keys and signs the zone, then the keys go to the registrar. Not for domains without registrar credentials or on the exclusion list.
 - **Sync now** — queues a sync.
 - **Find registrar** — asks every registrar with credentials (except OXXA) whether it has the domain; when exactly one does, the domain is set to that registrar and synced there.
 
-Above the list: **DNSSEC for new domains** (your own setting, for the domains that use your credentials) and **Turn on DNSSEC for all … domains without it**, which queues every domain the button can be used for; they are done one after the other.
+Above the list: **DNSSEC for new domains**, with a checkbox for your own account and one for each reseller (an account without registrar credentials cannot be turned on; a reseller can also change its own setting on its Domains tab), and **Turn on DNSSEC for all … domains without it**, which queues every domain the button can be used for — with a reseller chosen in the filter only that reseller's; they are done one after the other.
 
 Queued requests run within a minute; the page refreshes by itself while any are waiting or running. A warning appears when requests have waited for more than five minutes (cron job missing or cron not running), and when DNSSEC is turned off in DirectAdmin.
 
@@ -139,7 +141,7 @@ Displays the last 2000 lines of `/var/log/da-odr-dnssec-sync.log` with a live fi
 
 Resellers have access to:
 - **Domain Exceptions** — manage exclusions for their own domains and those of their users only
-- **Domains** — their own domains and their users' domains: DNSSEC per domain, registrar per domain, last sync result, Turn on DNSSEC, Sync now and Find registrar, and their setting for DNSSEC for new domains (as on the admin's Domains tab)
+- **Domains** — their own domains and their users' domains: DNSSEC per domain, registrar per domain, last sync result, Turn on DNSSEC, Sync now and Find registrar, and their own setting for DNSSEC for new domains
 - **TLD Exceptions** — read-only view of the TLD exception list
 - **Credentials** — set up their registrars (API keys/passwords) and choose their default registrar
 
