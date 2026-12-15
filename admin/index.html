@@ -6,20 +6,13 @@ $user       = getenv('USERNAME');
 $pluginPath = '/usr/local/directadmin/plugins/da_dnssec_sync_manager';
 $dataFile   = $pluginPath . '/data/excluded.txt';
 
-$flash   = '';
-$flashOk = false;
-$qs = getenv('QUERY_STRING');
-if ($qs !== '') {
-    parse_str(html_entity_decode($qs), $params);
-    $flash   = isset($params['flash']) ? htmlspecialchars(urldecode($params['flash'])) : '';
-    $flashOk = isset($params['ok']) && $params['ok'] === '1';
-}
+[$flash, $flashOk] = flashFromQuery();
 ?>
 <?php require_once(__DIR__ . '/../exec/base.php'); ?>
 
 <?php evoPageStart('admin', '', $flash, $flashOk); ?>
 
-    <p class="<?= ui('muted') ?>">Domains in this list are skipped entirely by the ODR DNSSEC sync script.</p>
+    <p class="<?= ui('muted') ?>">Domains in this list are skipped entirely by the DNSSEC sync script.</p>
 
     <fieldset class="<?= ui('box') ?>">
         <legend class="<?= ui('legend') ?>">Add domain to exclusion list</legend>

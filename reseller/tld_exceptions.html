@@ -44,7 +44,7 @@ $dataFile   = $pluginPath . '/data/tld_exceptions.txt';
                     $tldSafe = htmlspecialchars($entry['tld']);
                 ?>
                     <tr>
-                        <td><?= evoBadge('neutral', strtoupper($entry['registrar'])) ?></td>
+                        <td><?= evoBadge('neutral', registrarLabel($entry['registrar'])) ?></td>
                         <td><code>.<?= $tldSafe ?></code></td>
                     </tr>
                 <?php endforeach; ?>

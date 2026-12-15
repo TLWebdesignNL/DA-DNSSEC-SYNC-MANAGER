@@ -37,19 +37,19 @@ echo "OXXA: SLD=$SLD TLD=$TLD"
 #------------------------------------------------
 # HELPERS
 #------------------------------------------------
-OXXA_API="https://api.oxxa.com/command.php"
-OXXA_AUTH="apiuser=${OXXA_USER}&apipassword=${OXXA_PASS}"
-
-# URL-encode a value using curl
+# URL-encode a value
 urlencode() {
-    curl -s -w '%{url_effective}\n' -G / --data-urlencode "=$1" | cut -c 3-
+    jq -rn --arg v "$1" '$v|@uri'
 }
+
+OXXA_API="https://api.oxxa.com/command.php"
+OXXA_AUTH="apiuser=$(urlencode "$OXXA_USER")&apipassword=$(urlencode "$OXXA_PASS")"
 
 # Call OXXA API, print status_description to stdout, clean up temp file
 oxxa_call() {
     local params="$1"
     local tmpfile
-    tmpfile=$(mktemp "/tmp/oxxa_${DOMAIN}_$$.xml")
+    tmpfile=$(mktemp "${TMPDIR:-/tmp}/oxxa_${DOMAIN}.XXXXXX")
     curl -s "${OXXA_API}?${OXXA_AUTH}&${params}" > "$tmpfile"
     local status_desc
     status_desc=$(xmllint --xpath "string(//status_description)" "$tmpfile" 2>/dev/null)
@@ -66,7 +66,7 @@ xml_key() {
 #------------------------------------------------
 # FETCH CURRENT DNSSEC INFO FROM OXXA
 #------------------------------------------------
-RESP=$(mktemp "/tmp/oxxa_${DOMAIN}_$$.xml")
+RESP=$(mktemp "${TMPDIR:-/tmp}/oxxa_${DOMAIN}.XXXXXX")
 curl -s "${OXXA_API}?${OXXA_AUTH}&command=dnssec_info&sld=${SLD}&tld=${TLD}" > "$RESP"
 STATUS_DESC=$(xmllint --xpath "string(//status_description)" "$RESP" 2>/dev/null)
 echo "OXXA dnssec_info: $STATUS_DESC"

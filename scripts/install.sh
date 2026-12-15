@@ -68,6 +68,38 @@ if [ ! -f "$PLUGIN_PATH/data/tld_exceptions.txt" ]; then
     chmod 644 "$PLUGIN_PATH/data/tld_exceptions.txt"
 fi
 
+# Restore what an earlier uninstall saved (exclusions, TLD exceptions, credentials), where this install has nothing yet.
+BACKUP_DIR="/root/da_dnssec_sync_manager_backup"
+LEGACY_BACKUP="/usr/local/directadmin/plugins/da_dnssec_sync_manager_excluded_backup.txt"   # uninstall before 4.3.0
+restore_file() {
+    if [ -s "$1" ] && [ ! -s "$2" ]; then
+        cp "$1" "$2"
+        echo "Restored $2 from $1"
+    fi
+}
+restore_file "$BACKUP_DIR/excluded.txt"       "$PLUGIN_PATH/data/excluded.txt"
+restore_file "$LEGACY_BACKUP"                 "$PLUGIN_PATH/data/excluded.txt"
+restore_file "$BACKUP_DIR/tld_exceptions.txt" "$PLUGIN_PATH/data/tld_exceptions.txt"
+for conf in "$BACKUP_DIR"/credentials/*.conf; do
+    [ -f "$conf" ] || continue
+    if [ ! -e "$PLUGIN_PATH/data/credentials/$(basename "$conf")" ]; then
+        cp "$conf" "$PLUGIN_PATH/data/credentials/"
+        echo "Restored credentials $(basename "$conf")"
+    fi
+done
+rm -rf "$BACKUP_DIR"
+rm -f "$LEGACY_BACKUP"
+chown diradmin:diradmin "$PLUGIN_PATH/data/excluded.txt" "$PLUGIN_PATH/data/tld_exceptions.txt"
+chmod 644 "$PLUGIN_PATH/data/excluded.txt" "$PLUGIN_PATH/data/tld_exceptions.txt"
+find "$PLUGIN_PATH/data/credentials" -type f -exec chown diradmin:diradmin {} \; -exec chmod 600 {} \;
+
+# Rotate the sync log (it grows with every signing event)
+if [ -d /etc/logrotate.d ]; then
+    cp "$PLUGIN_PATH/scripts/logrotate.conf" /etc/logrotate.d/da_dnssec_sync_manager
+    chown root:root /etc/logrotate.d/da_dnssec_sync_manager
+    chmod 644 /etc/logrotate.d/da_dnssec_sync_manager
+fi
+
 # Copy the bundled DNSSEC sync script into the DA custom scripts folder
 mkdir -p "$CUSTOM_PATH"
 if [ -f "$PLUGIN_PATH/sync/da-odr-dnssec-sync.sh" ]; then

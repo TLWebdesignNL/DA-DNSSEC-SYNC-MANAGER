@@ -93,7 +93,19 @@ ODR_KSK_ALGORITHM=""
 #------------------------------------------------
 LOGIN_RESPONSE=$(post_request "$LOGIN_URL" "$JSON_DATA")
 echo "POST Response: $LOGIN_RESPONSE"
-ACCESS_TOKEN=$(extract_value "token" "$LOGIN_RESPONSE")
+LOGIN_STATUS=$(echo "$LOGIN_RESPONSE" | jq -r '.status // empty' 2>/dev/null)
+ACCESS_TOKEN=$(echo "$LOGIN_RESPONSE" | jq -r '.response.token // empty' 2>/dev/null)
+
+if [ "$LOGIN_STATUS" != "success" ] || [ -z "$ACCESS_TOKEN" ]; then
+    LOGIN_CODE=$(echo "$LOGIN_RESPONSE" | jq -r '.code // empty' 2>/dev/null)
+    LOGIN_MESSAGE=$(echo "$LOGIN_RESPONSE" | jq -r '.response.message // .message // empty' 2>/dev/null)
+    message="ODR login failed for reseller $RESELLER${LOGIN_CODE:+ ($LOGIN_CODE)}: ${LOGIN_MESSAGE:-no valid response from ODR}"
+    echo "$message"
+    send_notification "$ADMINUSERNAME" "ODR login failed for $DOMAIN" "${message//&/and}"
+    send_notification "$RESELLER" "ODR login failed for $DOMAIN" "${message//&/and}"
+    write_status "$DOMAIN" "error" "$OWNER" "$RESELLER" "$message"
+    exit 0
+fi
 
 DOMAININFO_RESPONSE=$(get_request "$DOMAININFO_URL" "$ACCESS_TOKEN")
 echo "GET Response: $DOMAININFO_RESPONSE"

@@ -11,21 +11,31 @@
 #* @author      Tom van der Laan - TLWebdesign.nl
 #* @contact     info@tlwebdesign.nl
 #* @website     https://tlwebdesign.nl
-#* @version     4.2.0
+#* @version     4.3.0
 #* @copyright   GNU General Public License version 3 or later
 #*
 #* @date        2024-07-03
 #*
 #*******************************************************************************
 
+PLUGIN_PATH="/usr/local/directadmin/plugins/da_dnssec_sync_manager"
 LOGFILE="/var/log/da-odr-dnssec-sync.log"
+
+# The plugin is deactivated in DirectAdmin (active=no) or no longer installed: the DNSSEC hook may still call
+# this script, but then nothing is synced.
+if ! grep -q "^active=yes" "$PLUGIN_PATH/plugin.conf" 2>/dev/null; then
+    if [ -f "$PLUGIN_PATH/plugin.conf" ]; then
+        echo "$(date) DNSSEC sync skipped for ${domain:-$1}: the plugin is deactivated in DirectAdmin" >> "$LOGFILE"
+    fi
+    exit 0
+fi
+
 exec > >(tee -a "$LOGFILE") 2>&1
 
 echo "//////////////////////////$(date)//////////////////////////"
 echo "START OF DNSSEC SYNC"
 echo "///////////////////////////////////////////////"
 
-PLUGIN_PATH="/usr/local/directadmin/plugins/da_dnssec_sync_manager"
 ADMINUSERNAME=$(grep -m1 "^adminuser=" /usr/local/directadmin/conf/directadmin.conf 2>/dev/null | cut -d= -f2)
 ADMINUSERNAME="${ADMINUSERNAME:-admin}"
 
@@ -71,13 +81,13 @@ find_domain_owner() {
         [ -d "$user_dir" ] || continue
         local user
         user=$(basename "$user_dir")
-        if grep -q "^$domain$" "$user_dir/domains.list" 2>/dev/null; then
+        if grep -qxF "$domain" "$user_dir/domains.list" 2>/dev/null; then
             echo "$user"
             return
         fi
     done
     for pointer_file in /usr/local/directadmin/data/users/*/domains/*.pointers; do
-        if grep -q "^$domain=" "$pointer_file" 2>/dev/null; then
+        if awk -F= -v d="$domain" '$1 == d { found = 1 } END { exit !found }' "$pointer_file" 2>/dev/null; then
             local owner_domain
             owner_domain=$(basename "$pointer_file" .pointers)
             find_domain_owner "$owner_domain"
@@ -86,24 +96,25 @@ find_domain_owner() {
     done
 }
 
+# user_setting USER KEY — one setting from the user's user.conf (creator, usertype, ...)
+user_setting() {
+    local conf="/usr/local/directadmin/data/users/$1/user.conf"
+    [ -f "$conf" ] && grep -m1 "^$2=" "$conf" | cut -d= -f2-
+}
+
 find_reseller() {
-    local user="$1"
-    local conf="/usr/local/directadmin/data/users/$user/user.conf"
-    [ -f "$conf" ] && grep -m1 "^creator=" "$conf" | cut -d= -f2
+    user_setting "$1" creator
 }
 
 is_domain_excluded() {
     local domain="$1"
     local list_file="$2"
-    local now
-    now=$(date +%s)
+    local today
+    today=$(date +%F)
     while IFS='|' read -r u d reason added expires rest; do
         [ "$d" != "$domain" ] && continue
-        if [ -n "$expires" ]; then
-            local exp_epoch
-            exp_epoch=$(date -d "$expires" +%s 2>/dev/null)
-            [ -n "$exp_epoch" ] && [ "$now" -gt "$exp_epoch" ] && continue
-        fi
+        # Expires YYYY-MM-DD: the exclusion still holds on that day, as in the plugin UI
+        [ -n "$expires" ] && [[ "$today" > "$expires" ]] && continue
         return 0
     done < "$list_file"
     return 1
@@ -209,7 +220,15 @@ if [ -z "$OWNER" ]; then
 fi
 echo "Owner of $DOMAIN: $OWNER"
 
-RESELLER=$(find_reseller "$OWNER")
+# Whose registrar credentials to use: a reseller's or admin's own domains use its own credentials when it has
+# them; any other domain uses those of the reseller (or admin) that created its owner.
+OWNER_TYPE=$(user_setting "$OWNER" usertype)
+if { [ "$OWNER_TYPE" = "reseller" ] || [ "$OWNER_TYPE" = "admin" ]; } \
+    && [ -f "$PLUGIN_PATH/data/credentials/${OWNER}.conf" ]; then
+    RESELLER="$OWNER"
+else
+    RESELLER=$(find_reseller "$OWNER")
+fi
 if [ -z "$RESELLER" ]; then
     echo "Reseller not found for user: $OWNER"
     send_notification "$ADMINUSERNAME" "Reseller not found for $DOMAIN" "Could not determine reseller for owner: $OWNER"

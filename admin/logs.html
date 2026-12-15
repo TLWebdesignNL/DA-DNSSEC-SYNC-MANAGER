@@ -6,8 +6,7 @@ $logFile = '/var/log/da-odr-dnssec-sync.log';
 $lines   = [];
 
 if (file_exists($logFile) && is_readable($logFile)) {
-    $all   = file($logFile, FILE_IGNORE_NEW_LINES);
-    $lines = array_slice($all, -2000);
+    $lines = tailLines($logFile, 2000);
 }
 ?>
 <?php require_once(__DIR__ . '/../exec/base.php'); ?>

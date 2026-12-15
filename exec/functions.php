@@ -1,25 +1,67 @@
 <?php
 
+/**
+ * Fills $_GET and $_POST from the QUERY_STRING and POST variables DirectAdmin passes to the plugin. parse_str()
+ * url-decodes, once: decoding again would turn a '+' into a space and '%41' into 'A' (in a reason, a password, an API
+ * key). Only plain string values are kept, so a crafted 'name[]' cannot reach the string functions as an array.
+ */
 function convertEnvToPost() {
-    $_GET = [];
-    $QUERY_STRING = getenv('QUERY_STRING');
-    if ($QUERY_STRING != '') {
-        parse_str(html_entity_decode($QUERY_STRING), $get_array);
-        foreach ($get_array as $key => $value) {
-            $_GET[urldecode($key)] = urldecode($value);
+    $parse = function ($raw) {
+        if ($raw === false || $raw === '') {
+            return [];
         }
-    }
-
-    $_POST = [];
-    $POST_STRING = getenv('POST');
-    if ($POST_STRING != '') {
-        parse_str(html_entity_decode($POST_STRING), $post_array);
-        foreach ($post_array as $key => $value) {
-            $_POST[urldecode($key)] = urldecode($value);
-        }
-    }
-
+        parse_str(html_entity_decode($raw), $fields);
+        return array_filter($fields, 'is_string');
+    };
+    $_GET  = $parse(getenv('QUERY_STRING'));
+    $_POST = $parse(getenv('POST'));
     return $_POST;
+}
+
+/** [flash message (escaped), ok] from the query string flashRedirectUrl() made. */
+function flashFromQuery() {
+    convertEnvToPost();
+    $flash = isset($_GET['flash']) ? htmlspecialchars($_GET['flash']) : '';
+    return [$flash, ($_GET['ok'] ?? '') === '1'];
+}
+
+const DA_USERS_DIR = '/usr/local/directadmin/data/users';
+
+/** One setting from a DirectAdmin user's user.conf (e.g. 'creator', 'usertype'), or '' when absent. */
+function daUserSetting($user, $key) {
+    $conf = DA_USERS_DIR . '/' . basename($user) . '/user.conf';
+    if (!is_readable($conf)) {
+        return '';
+    }
+    foreach (file($conf, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+        if (strpos($line, $key . '=') === 0) {
+            return substr($line, strlen($key) + 1);
+        }
+    }
+    return '';
+}
+
+/** The DirectAdmin user that has $domain as a domain or a domain pointer, or '' (the sync script's lookup). */
+function findDomainOwner($domain) {
+    foreach (glob(DA_USERS_DIR . '/*/domains.list') ?: [] as $list) {
+        if (in_array($domain, file($list, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES), true)) {
+            return basename(dirname($list));
+        }
+    }
+    foreach (glob(DA_USERS_DIR . '/*/domains/*.pointers') ?: [] as $pointers) {
+        foreach (file($pointers, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+            if (explode('=', $line, 2)[0] === $domain) {
+                return basename(dirname(dirname($pointers)));
+            }
+        }
+    }
+    return '';
+}
+
+/** True when $domain belongs to the reseller's own account or to a user the reseller created. */
+function resellerOwnsDomain($reseller, $domain) {
+    $owner = findDomainOwner($domain);
+    return $owner !== '' && ($owner === $reseller || daUserSetting($owner, 'creator') === $reseller);
 }
 
 function checkDataDir($pluginPath, $dataFile) {
@@ -43,7 +85,8 @@ function checkDataDir($pluginPath, $dataFile) {
 }
 
 // Returns ['success' => bool, 'message' => string]
-function saveDomain($domainName, $dataFile, $user, $reason = '', $expires = '') {
+// $onlyOwnDomains: a reseller may only exclude its own domains and those of its users
+function saveDomain($domainName, $dataFile, $user, $reason = '', $expires = '', $onlyOwnDomains = false) {
     if (empty($domainName)) {
         return ['success' => false, 'message' => 'Error: No domain submitted.'];
     }
@@ -51,8 +94,12 @@ function saveDomain($domainName, $dataFile, $user, $reason = '', $expires = '') 
     $domain = strtolower(trim($domainName));
     $domain = preg_replace('/[^a-z0-9.\-]/', '', $domain);
 
-    if (!preg_match('/^(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/', $domain)) {
+    if (!preg_match('/^(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9\-]{1,59})$/', $domain)) {
         return ['success' => false, 'message' => 'Error: Invalid domain format. Please enter a valid domain (e.g., example.com).'];
+    }
+
+    if ($onlyOwnDomains && !resellerOwnsDomain($user, $domain)) {
+        return ['success' => false, 'message' => 'Error: ' . $domain . ' is not one of your domains or your users\' domains.'];
     }
 
     $expires = trim($expires);
@@ -129,8 +176,55 @@ function isExclusionExpired($entry) {
     return strtotime($entry['expires']) < strtotime(date('Y-m-d'));
 }
 
+/*
+ * The registrars the plugin can sync to. Each key is the registrar's id: it is stored as REGISTRAR in the credentials
+ * file, used in tld_exceptions.txt, and names its sync module (sync/registrars/<id>.sh). Each field is one input on the
+ * Credentials page: its POST name is the key, 'conf' the variable written to the credentials file for the module.
+ * Adding a registrar: an entry here plus its module.
+ *   pattern/invalid  optional check of the value, and the error shown when it fails
+ */
+const REGISTRARS = [
+    'odr' => [
+        'name'     => 'ODR (Open Domain Registry)',
+        'short'    => 'ODR',
+        'required' => 'Error: Both ODR public and private key are required.',
+        'fields'   => [
+            'public_key'  => ['conf' => 'ODR_PUBLIC_KEY', 'label' => 'ODR Public Key', 'placeholder' => 'public$...',
+                              'secret' => false, 'pattern' => '/^[A-Za-z0-9\$\._\-]+$/',
+                              'invalid' => 'Error: ODR keys may only contain letters, digits, $, ., _ and -.'],
+            'private_key' => ['conf' => 'ODR_PRIVATE_KEY', 'label' => 'ODR Private Key', 'placeholder' => 'secret$...',
+                              'secret' => true, 'pattern' => '/^[A-Za-z0-9\$\._\-]+$/',
+                              'invalid' => 'Error: ODR keys may only contain letters, digits, $, ., _ and -.'],
+        ],
+    ],
+    'oxxa' => [
+        'name'     => 'OXXA',
+        'short'    => 'OXXA',
+        'required' => 'Error: Both OXXA username and password are required.',
+        'fields'   => [
+            'oxxa_user' => ['conf' => 'OXXA_USER', 'label' => 'OXXA Username', 'placeholder' => 'username', 'secret' => false],
+            'oxxa_pass' => ['conf' => 'OXXA_PASS', 'label' => 'OXXA Password', 'placeholder' => 'password', 'secret' => true],
+        ],
+    ],
+    'realtimeregister' => [
+        'name'     => 'Realtime Register',
+        'short'    => 'Realtime Register',
+        'required' => 'Error: The Realtime Register API key is required.',
+        'fields'   => [
+            'rtr_api_key' => ['conf' => 'RTR_API_KEY', 'label' => 'Realtime Register API key', 'placeholder' => 'API key',
+                              'secret' => true, 'pattern' => '/^[A-Za-z0-9+\/=._\-]+$/',
+                              'invalid' => 'Error: The Realtime Register API key may only contain letters, digits, +, /, =, ., _ and -.'],
+        ],
+    ],
+];
+
 function supportedRegistrars() {
-    return ['odr', 'oxxa'];
+    return array_keys(REGISTRARS);
+}
+
+/** Short display name of a registrar id ('ODR', 'Realtime Register'); unknown ids (old data) in capitals. */
+function registrarLabel($id) {
+    return REGISTRARS[$id]['short'] ?? strtoupper($id);
 }
 
 // Parses a tld_exceptions.txt line into ['registrar' => ..., 'tld' => ...]
@@ -161,9 +255,9 @@ function saveTld($registrar, $tldName, $dataFile) {
 
     $tld = strtolower(trim($tldName));
     $tld = ltrim($tld, '.');
-    $tld = preg_replace('/[^a-z0-9.]/', '', $tld);
+    $tld = preg_replace('/[^a-z0-9.\-]/', '', $tld);
 
-    if (!preg_match('/^[a-z0-9]+(\.[a-z0-9]+)*$/', $tld) || strlen($tld) < 2) {
+    if (!preg_match('/^[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?)*$/', $tld) || strlen($tld) < 2) {
         return ['success' => false, 'message' => 'Error: Invalid TLD format. Use e.g. com, co.uk, care.'];
     }
 
@@ -174,12 +268,12 @@ function saveTld($registrar, $tldName, $dataFile) {
     foreach ($existing as $line) {
         $entry = parseTldException($line);
         if ($entry && $entry['registrar'] === $registrar && $entry['tld'] === $tld) {
-            return ['success' => false, 'message' => '.' . $tld . ' is already excluded for ' . strtoupper($registrar) . '.'];
+            return ['success' => false, 'message' => '.' . $tld . ' is already excluded for ' . registrarLabel($registrar) . '.'];
         }
     }
 
     file_put_contents($dataFile, $registrar . '|' . $tld . PHP_EOL, FILE_APPEND | LOCK_EX);
-    return ['success' => true, 'message' => '.' . $tld . ' added to the exception list for ' . strtoupper($registrar) . '.'];
+    return ['success' => true, 'message' => '.' . $tld . ' added to the exception list for ' . registrarLabel($registrar) . '.'];
 }
 
 // Returns ['success' => bool, 'message' => string]
@@ -195,7 +289,7 @@ function deleteTld($registrar, $tldName, $dataFile) {
 
     $tld = strtolower(trim($tldName));
     $tld = ltrim($tld, '.');
-    $tld = preg_replace('/[^a-z0-9.]/', '', $tld);
+    $tld = preg_replace('/[^a-z0-9.\-]/', '', $tld);
 
     if (!file_exists($dataFile)) {
         return ['success' => false, 'message' => 'Error: TLD exception list not found.'];
@@ -209,12 +303,34 @@ function deleteTld($registrar, $tldName, $dataFile) {
     }));
 
     if (count($filtered) === count($lines)) {
-        return ['success' => false, 'message' => '.' . $tld . ' was not found in the exception list for ' . strtoupper($registrar) . '.'];
+        return ['success' => false, 'message' => '.' . $tld . ' was not found in the exception list for ' . registrarLabel($registrar) . '.'];
     }
 
     $content = empty($filtered) ? '' : implode(PHP_EOL, $filtered) . PHP_EOL;
     file_put_contents($dataFile, $content, LOCK_EX);
-    return ['success' => true, 'message' => '.' . $tld . ' removed from the exception list for ' . strtoupper($registrar) . '.'];
+    return ['success' => true, 'message' => '.' . $tld . ' removed from the exception list for ' . registrarLabel($registrar) . '.'];
+}
+
+/** The last $count lines of a file, read from its end, so a large log is never loaded whole. */
+function tailLines($file, $count) {
+    $fh = @fopen($file, 'rb');
+    if (!$fh) {
+        return [];
+    }
+    fseek($fh, 0, SEEK_END);
+    $pos = ftell($fh);
+    $buf = '';
+    while ($pos > 0 && substr_count($buf, "\n") <= $count) {
+        $read = min(65536, $pos);
+        $pos -= $read;
+        fseek($fh, $pos);
+        $buf = fread($fh, $read) . $buf;
+    }
+    fclose($fh);
+    if ($buf === '') {
+        return [];
+    }
+    return array_slice(explode("\n", rtrim($buf, "\n")), -$count);
 }
 
 // Format an ISO-8601 UTC timestamp ("2026-06-01T14:46:30Z") for display.
@@ -233,36 +349,51 @@ function flashRedirectUrl($baseUrl, $result) {
     return $baseUrl . '?ok=' . $ok . '&flash=' . $flash;
 }
 
+// The submitted value of one registrar field, trimmed.
+function credentialFieldValue($field, $name, $post) {
+    $value = $post[$name] ?? '';
+    return is_string($value) ? trim($value) : '';
+}
+
+// True when every field of the registrar was left empty (the save pages then keep the stored credentials).
+function credentialFieldsBlank($registrar, $post) {
+    if (!isset(REGISTRARS[$registrar])) {
+        return false;
+    }
+    foreach (REGISTRARS[$registrar]['fields'] as $name => $field) {
+        if (credentialFieldValue($field, $name, $post) !== '') {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Returns ['success' => bool, 'message' => string]
-// $registrar: 'odr' or 'oxxa'
-// $fields: array of POST field name => value (registrar-specific)
+// $registrar: a key of REGISTRARS
+// $fields: array of POST field name => value (only the registrar's own fields are read)
 function saveCredentials($registrar, $fields, $username, $credsDir) {
     $registrar = strtolower(trim($registrar));
-    $allowed   = ['odr', 'oxxa'];
-    if (!in_array($registrar, $allowed)) {
+    if (!isset(REGISTRARS[$registrar])) {
         return ['success' => false, 'message' => 'Error: Unknown registrar.'];
     }
 
     $escaped = function($v) { return str_replace("'", "'\\''", $v); };
-    $confFields = [];
+    $def    = REGISTRARS[$registrar];
+    $values = [];
 
-    if ($registrar === 'odr') {
-        $publicKey  = trim($fields['public_key']  ?? '');
-        $privateKey = trim($fields['private_key'] ?? '');
-        if (empty($publicKey) || empty($privateKey)) {
-            return ['success' => false, 'message' => 'Error: Both ODR public and private key are required.'];
+    foreach ($def['fields'] as $name => $field) {
+        $values[$name] = credentialFieldValue($field, $name, $fields);
+        if ($values[$name] === '') {
+            return ['success' => false, 'message' => $def['required']];
         }
-        if (!preg_match('/^[A-Za-z0-9\$\._\-]+$/', $publicKey) || !preg_match('/^[A-Za-z0-9\$\._\-]+$/', $privateKey)) {
-            return ['success' => false, 'message' => 'Error: ODR keys may only contain letters, digits, $, ., _ and -.'];
+    }
+
+    $confFields = [];
+    foreach ($def['fields'] as $name => $field) {
+        if (isset($field['pattern']) && !preg_match($field['pattern'], $values[$name])) {
+            return ['success' => false, 'message' => $field['invalid']];
         }
-        $confFields = ['ODR_PUBLIC_KEY' => $publicKey, 'ODR_PRIVATE_KEY' => $privateKey];
-    } elseif ($registrar === 'oxxa') {
-        $oxxaUser = trim($fields['oxxa_user'] ?? '');
-        $oxxaPass = trim($fields['oxxa_pass'] ?? '');
-        if (empty($oxxaUser) || empty($oxxaPass)) {
-            return ['success' => false, 'message' => 'Error: Both OXXA username and password are required.'];
-        }
-        $confFields = ['OXXA_USER' => $oxxaUser, 'OXXA_PASS' => $oxxaPass];
+        $confFields[$field['conf']] = $values[$name];
     }
 
     if (!is_dir($credsDir)) {
@@ -292,7 +423,7 @@ function readCredentials($username, $credsDir) {
     $result = [];
     foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
         if (preg_match("/^(\w+)='(.*)'$/", $line, $m)) {
-            $result[$m[1]] = $m[2];
+            $result[$m[1]] = str_replace("'\\''", "'", $m[2]);   // saveCredentials() writes ' as '\''
         }
     }
     return $result;
@@ -410,4 +541,70 @@ function evoPageStart($level, $active, $flash = '', $flashOk = false) {
 
 function evoPageEnd() {
     echo '</div></div>';
+}
+
+/**
+ * The registrar picker and each registrar's credential inputs for the Credentials page form, with the script that
+ * shows only the chosen registrar's inputs. $currentCreds: the stored credentials (readCredentials()), shown in the inputs.
+ */
+function evoRegistrarFields($currentReg, $currentCreds) {
+    echo '<div class="mb-4"><label for="registrar" class="evo-label">Registrar</label>'
+        . '<select id="registrar" name="registrar" class="w-full" onchange="toggleRegistrarFields(this.value)">';
+    foreach (REGISTRARS as $id => $def) {
+        echo '<option value="' . htmlspecialchars($id) . '"' . ($id === $currentReg ? ' selected' : '') . '>'
+            . htmlspecialchars($def['name']) . '</option>';
+    }
+    echo '</select></div>';
+
+    foreach (REGISTRARS as $id => $def) {
+        echo '<div id="fields-' . htmlspecialchars($id) . '" data-registrar-fields="' . htmlspecialchars($id) . '">';
+        foreach ($def['fields'] as $name => $field) {
+            $n     = htmlspecialchars($name);
+            $input = '<input type="' . ($field['secret'] ? 'password' : 'text') . '" id="' . $n . '" name="' . $n . '" class="w-full"'
+                . ' value="' . htmlspecialchars($currentCreds[$field['conf']] ?? '') . '"'
+                . ' placeholder="' . htmlspecialchars($field['placeholder']) . '"'
+                . ' autocomplete="' . ($field['secret'] ? 'new-password' : 'off') . '">';
+            echo '<div class="mb-4"><label for="' . $n . '" class="evo-label">' . htmlspecialchars($field['label']) . '</label>';
+            if ($field['secret']) {
+                echo '<div class="evo-input-group">' . $input
+                    . '<button class="' . ui('button-addon') . '" type="button" onclick="toggleVisibility(this,\'' . $n . '\')" title="Show/hide">'
+                    . eyeIcon() . '</button></div>';
+            } else {
+                echo $input;
+            }
+            echo '</div>';
+        }
+        echo '</div>';
+    }
+    ?>
+<script>
+function toggleRegistrarFields(registrar) {
+    document.querySelectorAll('[data-registrar-fields]').forEach(function (el) {
+        el.style.display = el.getAttribute('data-registrar-fields') === registrar ? '' : 'none';
+    });
+}
+function toggleVisibility(btn, fieldId) {
+    var input = document.getElementById(fieldId);
+    var show  = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    btn.querySelector('.eye-show').style.display = show ? 'none' : '';
+    btn.querySelector('.eye-hide').style.display = show ? ''     : 'none';
+}
+toggleRegistrarFields(document.getElementById('registrar').value);
+</script>
+    <?php
+}
+
+/** Show/hide icons (Bootstrap Icons, MIT) for the button beside a secret input. */
+function eyeIcon() {
+    return '
+<svg class="eye-show" xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
+  <path d="M16 8s-3-5.5-8-5.5S0 8 0 8s3 5.5 8 5.5S16 8 16 8zM1.173 8a13.133 13.133 0 0 1 1.66-2.043C4.12 4.668 5.88 3.5 8 3.5c2.12 0 3.879 1.168 5.168 2.457A13.133 13.133 0 0 1 14.828 8c-.058.087-.122.183-.195.288-.335.48-.83 1.12-1.465 1.755C11.879 11.332 10.119 12.5 8 12.5c-2.12 0-3.879-1.168-5.168-2.457A13.134 13.134 0 0 1 1.172 8z"/>
+  <path d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM4.5 8a3.5 3.5 0 1 1 7 0 3.5 3.5 0 0 1-7 0z"/>
+</svg>
+<svg class="eye-hide" xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" style="display:none">
+  <path d="M13.359 11.238C15.06 9.72 16 8 16 8s-3-5.5-8-5.5a7.028 7.028 0 0 0-2.79.588l.77.771A5.944 5.944 0 0 1 8 3.5c2.12 0 3.879 1.168 5.168 2.457A13.134 13.134 0 0 1 14.828 8c-.058.087-.122.183-.195.288-.335.48-.83 1.12-1.465 1.755-.165.165-.337.328-.517.486l.708.709z"/>
+  <path d="M11.297 9.176a3.5 3.5 0 0 0-4.474-4.474l.823.823a2.5 2.5 0 0 1 2.829 2.829l.822.822zm-2.943 1.299.822.822a3.5 3.5 0 0 1-4.474-4.474l.823.823a2.5 2.5 0 0 0 2.829 2.829z"/>
+  <path d="M3.35 5.47c-.18.16-.353.322-.518.487A13.134 13.134 0 0 0 1.172 8l.195.288c.335.48.83 1.12 1.465 1.755C4.121 11.332 5.881 12.5 8 12.5c.716 0 1.39-.133 2.02-.36l.77.772A7.029 7.029 0 0 1 8 13.5C3 13.5 0 8 0 8s.939-1.721 2.641-3.238l.708.709zm10.296 8.884-12-12 .708-.708 12 12-.708.708z"/>
+</svg>';
 }

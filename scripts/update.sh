@@ -27,6 +27,13 @@ if [ -d "$PLUGIN_PATH/data/credentials" ]; then
     find "$PLUGIN_PATH/data/credentials" -type f -exec chmod 600 {} \;
 fi
 
+# Rotate the sync log (it grows with every signing event)
+if [ -d /etc/logrotate.d ]; then
+    cp "$PLUGIN_PATH/scripts/logrotate.conf" /etc/logrotate.d/da_dnssec_sync_manager
+    chown root:root /etc/logrotate.d/da_dnssec_sync_manager
+    chmod 644 /etc/logrotate.d/da_dnssec_sync_manager
+fi
+
 # Update the sync script only if it is already installed — never auto-install
 if [ -f "$SYNC_SCRIPT_PATH" ]; then
     if [ -f "$PLUGIN_PATH/sync/da-odr-dnssec-sync.sh" ]; then

@@ -19,7 +19,7 @@ usort($entries, function($a, $b) {
     return strcmp($b['last_sync'] ?? '', $a['last_sync'] ?? '');
 });
 
-$statusOrder = ['error' => 0, 'excluded' => 1, 'ok' => 2];
+$statusOrder = ['error' => 0, 'pending' => 1, 'excluded' => 2, 'ok' => 3];
 ?>
 <?php require_once(__DIR__ . '/../exec/base.php'); ?>
 
@@ -54,6 +54,7 @@ $statusOrder = ['error' => 0, 'excluded' => 1, 'ok' => 2];
             switch ($status) {
                 case 'ok':       $badge = evoBadge('success', 'OK');       break;
                 case 'excluded': $badge = evoBadge('warning', 'Excluded'); break;
+                case 'pending':  $badge = evoBadge('neutral', 'Pending');  break;
                 default:         $badge = evoBadge('error', 'Error');     break;
             }
         ?>

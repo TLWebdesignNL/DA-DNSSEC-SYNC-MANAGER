@@ -1,6 +1,6 @@
 # DA DNSSEC Sync Manager
 
-A DirectAdmin plugin that automatically syncs DNSSEC keys to your domain registrar after every DNSSEC signing event. Supports ODR (Open Domain Registry) and OXXA.
+A DirectAdmin plugin that automatically syncs DNSSEC keys to your domain registrar after every DNSSEC signing event. Supports ODR (Open Domain Registry), OXXA and Realtime Register.
 
 ---
 
@@ -10,12 +10,14 @@ When DirectAdmin signs a domain zone, it fires a post-sign hook. This plugin ins
 
 1. Reads the ZSK and KSK key files from `/var/named/`
 2. Looks up the domain owner and their reseller in DirectAdmin
-3. Loads the reseller's registrar credentials
+3. Loads the reseller's registrar credentials (a reseller's or admin's own domains use its own credentials when it has them)
 4. Compares the local keys against what the registrar has on file
 5. Updates the registrar if anything differs
 6. Writes a per-domain status JSON file and sends a DA notification on success or failure
 
 Each reseller configures their own registrar and credentials through the plugin UI — no SSH access required after initial installation.
+
+When the plugin is deactivated in the Plugin Manager, the hook still runs but the sync script stops at once: nothing is synced until the plugin is activated again.
 
 ---
 
@@ -40,6 +42,8 @@ The install script will:
 - Create an empty TLD exception list (admin populates it via the UI as needed)
 - Install the sync script at `/usr/local/directadmin/scripts/custom/da-odr-dnssec-sync.sh`
 - Create or update `/usr/local/directadmin/scripts/custom/dnssec_sign_post.sh` to call the sync script
+- Install a logrotate rule for the sync log (`/etc/logrotate.d/da_dnssec_sync_manager`)
+- Restore the settings an earlier uninstall saved (see [Uninstalling](#uninstalling))
 
 After installation, each reseller needs to configure their registrar credentials via the plugin UI before syncing will work.
 
@@ -60,6 +64,12 @@ Requires `xmllint` on the server:
 apt install libxml2-utils   # Debian/Ubuntu
 yum install libxml2         # CentOS/RHEL
 ```
+
+### Realtime Register
+
+In the DA panel, go to **Plugin → Credentials** and select **Realtime Register**. Enter an API key: create one in the Realtime Register portal on your profile page, or as an admin under **Account details → Users**. The key is shown only once when it is created.
+
+The plugin sets the domain's DNSSEC key data (ZSK and KSK, like the other registrars) through Realtime Register's REST API v2. Realtime Register removes DS records that match the keys it receives. Some registries process the change later: the domain then shows **Pending** on the Status page until the next sync confirms it.
 
 ---
 
@@ -88,17 +98,19 @@ Configure your own registrar credentials (used for domains directly under the ad
 A dashboard showing the last sync result for every domain that has been processed. Statuses:
 - **OK** — keys are in sync
 - **Excluded** — domain is on the exclusion list
+- **Pending** — the registrar accepted the update but the registry has not confirmed it yet (Realtime Register)
 - **Error** — sync failed, with an error message
 
 ### Logs
-Displays the last 200 lines of `/var/log/da-odr-dnssec-sync.log` with a live filter. Admin-only since the log contains API tokens.
+Displays the last 2000 lines of `/var/log/da-odr-dnssec-sync.log` with a live filter. Admin-only since the log contains API tokens. The log is rotated weekly (or at 20 MB), keeping 8 old logs.
 
 ---
 
 ## Reseller panel
 
 Resellers have access to:
-- **Domain Exceptions** — manage exclusions for their own domains only
+- **Domain Exceptions** — manage exclusions for their own domains and those of their users only
+- **TLD Exceptions** — read-only view of the TLD exception list
 - **Credentials** — configure their own registrar credentials (registrar, API keys/passwords)
 
 ---
@@ -112,11 +124,10 @@ Go to **Admin Panel → Plugin Manager** and click **Update**. The plugin fetche
 ## Uninstalling
 
 Go to **Admin Panel → Plugin Manager** and click **Uninstall**. The uninstall script:
-- Backs up `data/excluded.txt` to `/usr/local/directadmin/scripts/custom/`
-- Removes the plugin files
-- Removes the managed hook from `dnssec_sign_post.sh` (or removes the file if it was created entirely by this plugin)
-
-The sync script at `/usr/local/directadmin/scripts/custom/da-odr-dnssec-sync.sh` is left in place so existing hook references continue to work.
+- Saves the exclusion list, the TLD exceptions and the registrar credentials to `/root/da_dnssec_sync_manager_backup/` (root-only); a later install restores them and removes the folder. Delete the folder yourself to remove them for good
+- Removes the plugin files and the sync script at `/usr/local/directadmin/scripts/custom/da-odr-dnssec-sync.sh`
+- Removes `dnssec_sign_post.sh` if this plugin created it, or otherwise only the lines the install appended to it
+- Removes the logrotate rule
 
 ---
 
@@ -125,7 +136,7 @@ The sync script at `/usr/local/directadmin/scripts/custom/da-odr-dnssec-sync.sh`
 | File | Description |
 |------|-------------|
 | `data/excluded.txt` | Domain exclusion list — one entry per line |
-| `data/tld_exceptions.txt` | TLD exception list — one TLD per line |
+| `data/tld_exceptions.txt` | TLD exception list — one `registrar\|tld` per line |
 | `data/credentials/<user>.conf` | Per-reseller registrar credentials (chmod 600) |
 | `data/sync/<domain>.json` | Last sync status per domain |
 
